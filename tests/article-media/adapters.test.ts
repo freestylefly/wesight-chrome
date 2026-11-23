@@ -3,6 +3,7 @@ import { resolve } from "node:path"
 
 import { ARTICLE_MEDIA_ADAPTERS } from "~platforms/adapters/article-media"
 import { FINAL_ACTION_PATTERN, safeClick, setArticleMediaTimings, type ArticleMediaId } from "~platforms/article-media/kit"
+import { unwrapImageParagraphs } from "~platforms/article-media/douyin"
 import { weixinEditorUrl, weixinToken } from "~platforms/article-media/weixin"
 import { ARTICLE_MEDIA_PLATFORMS } from "~platforms/catalog/article-media"
 import { platformFromUrl } from "~platforms/config"
@@ -283,6 +284,15 @@ describe("article-media adapters", () => {
     expect(document.querySelector(".semi-modal")).toBeNull()
     expect(result.warnings.join(" ")).not.toContain("未能通过")
     expect(clicked).not.toHaveBeenCalled()
+  })
+
+  test("unwraps image-only paragraphs for the 抖音 editor and keeps mixed ones", () => {
+    const html = unwrapImageParagraphs(
+      "<p>甲</p><p><img src=\"https://a/1.png\"></p><p> <img src=\"https://a/2.png\"><br><img src=\"https://a/3.png\"> </p><p>文字<img src=\"https://a/4.png\"></p>"
+    )
+    expect(html).toBe(
+      "<p>甲</p><img src=\"https://a/1.png\"><img src=\"https://a/2.png\"><img src=\"https://a/3.png\"><p>文字<img src=\"https://a/4.png\"></p>"
+    )
   })
 
   test("leaves a placeholder and a warning when the editor cannot upload an image", async () => {

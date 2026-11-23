@@ -62,6 +62,25 @@ export async function uploadDouyinImage(file: File): Promise<boolean> {
   return true
 }
 
+/**
+ * Images are block nodes in the 抖音 editor: pasting `<p><img></p>` splits the
+ * paragraph and leaves an empty line above every image, while a bare `<img>`
+ * does not. Unwrap paragraphs that hold nothing but images.
+ */
+export function unwrapImageParagraphs(html: string): string {
+  const parsed = new DOMParser().parseFromString(html, "text/html")
+  for (const paragraph of Array.from(parsed.body.querySelectorAll("p"))) {
+    const images = Array.from(paragraph.querySelectorAll("img"))
+    if (!images.length) continue
+    const onlyImages = Array.from(paragraph.childNodes).every(node =>
+      node.nodeName === "IMG"
+      || node.nodeName === "BR"
+      || (node.nodeType === Node.TEXT_NODE && !(node.textContent ?? "").trim()))
+    if (onlyImages) paragraph.replaceWith(...images)
+  }
+  return parsed.body.innerHTML
+}
+
 export const douyinArticleAdapter = createArticleAdapter({
   id: "douyin-article",
   loginMessage: "请先登录抖音创作者中心",
@@ -71,6 +90,7 @@ export const douyinArticleAdapter = createArticleAdapter({
   digest: ["input[placeholder*='添加内容摘要']", ...DIGEST_FALLBACKS],
   tags: TAG_FALLBACKS,
   uploadImage: uploadDouyinImage,
+  prepareHtml: unwrapImageParagraphs,
   coverInputs: COVER_FALLBACKS,
   notes: ["封面、话题和可见范围请在抖音文章编辑页确认"]
 })

@@ -54,6 +54,8 @@ export interface ArticleEditorSpec {
    * over; the filler then waits for the uploaded image to appear.
    */
   uploadImage?: (file: File) => Promise<boolean>
+  /** Adjusts the sanitized body HTML to the editor's document model before it is pasted. */
+  prepareHtml?: (html: string) => string
   /** File inputs that set the article cover. */
   coverInputs?: string[]
   /** Reminders always returned, e.g. 分类 / 声明 / 发布设置. */
@@ -414,7 +416,8 @@ async function prepareArticleDraft(spec: ArticleEditorSpec, context: PrepareDraf
     warnings.push(`${missing.size} 张正文图片未能通过${config.shortLabel}编辑器上传，已在正文中留下“［图片：…］”占位，请手动插入`)
   }
 
-  const html = sanitizePlatformHtml(replaceAssetTokens(withPlaceholders(context.task.article.html, missing), urls))
+  const sanitized = sanitizePlatformHtml(replaceAssetTokens(withPlaceholders(context.task.article.html, missing), urls))
+  const html = spec.prepareHtml ? spec.prepareHtml(sanitized) : sanitized
   const markdown = replaceAssetTokens(markdownPlaceholders(context.task.article.markdown, missing), urls)
   fillTitleControl(title, limited.title)
   await fillRichBody(body, html, markdown)
