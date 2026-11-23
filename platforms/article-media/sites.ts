@@ -79,20 +79,6 @@ export const sohuArticleAdapter = createArticleAdapter({
   notes: ["封面、栏目和信息来源声明请在搜狐号编辑页确认"]
 })
 
-export const douyinArticleAdapter = createArticleAdapter({
-  id: "douyin-article",
-  loginMessage: "请先登录抖音创作者中心",
-  loginTexts: ["扫码登录", "验证码登录", "密码登录"],
-  title: ["input[placeholder*='请输入文章标题']", "textarea[placeholder*='请输入文章标题']", ...TITLE_FALLBACKS],
-  body: BODY_FALLBACKS,
-  digest: DIGEST_FALLBACKS,
-  tags: TAG_FALLBACKS,
-  imageInputs: TOOLBAR_IMAGE_INPUTS,
-  imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
-  coverInputs: COVER_FALLBACKS,
-  notes: ["封面、话题和可见范围请在抖音文章编辑页确认"]
-})
-
 export const zsxqArticleAdapter = createArticleAdapter({
   id: "zsxq-article",
   loginMessage: "请先扫码登录知识星球",

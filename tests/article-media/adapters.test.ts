@@ -233,6 +233,58 @@ describe("article-media adapters", () => {
     expect(clicked).not.toHaveBeenCalled()
   })
 
+  test("uploads 抖音 body images through the image dialog and confirms the crop step", async () => {
+    document.body.innerHTML = `
+      <input placeholder="请输入文章标题，最多不超过30个字">
+      <div class="menu-x">
+        <div class="icon-x" aria-disabled="false"><svg><defs><clipPath id="article_quote_svg__a"></clipPath></defs></svg></div>
+        <div class="icon-x" aria-disabled="false" id="image-tool"><svg></svg></div>
+      </div>
+      <div class="tiptap ProseMirror" contenteditable="true"><p><br></p></div>
+      <div><button type="button">暂存离开</button><button type="button">发布</button></div>`
+    const editor = document.querySelector<HTMLElement>(".tiptap")!
+    let uploaded = 0
+    document.getElementById("image-tool")!.addEventListener("click", () => {
+      const modal = document.createElement("div")
+      modal.className = "semi-modal"
+      const input = document.createElement("input")
+      input.type = "file"
+      input.accept = "image/png,image/jpeg"
+      allowFileAssignment(input)
+      input.addEventListener("change", () => {
+        const confirm = document.createElement("button")
+        confirm.textContent = "确定"
+        confirm.addEventListener("click", () => {
+          modal.remove()
+          const image = document.createElement("img")
+          image.src = `https://p0-creator-media-private.douyin.com/fixture-${uploaded++}.image`
+          editor.appendChild(image)
+        })
+        modal.appendChild(confirm)
+      })
+      modal.appendChild(input)
+      document.body.appendChild(modal)
+    })
+    const clicked = guardFinalActions()
+    const complete = vi.fn()
+    const skip = vi.fn()
+
+    const result = await ARTICLE_MEDIA_ADAPTERS["douyin-article"].prepareDraft(makeContext(makeTask({ images: 2 }), {
+      uploadProgress: { complete, skip, fail: vi.fn() }
+    }))
+
+    const body = editor.innerHTML
+    expect(body).toContain("https://p0-creator-media-private.douyin.com/fixture-0.image")
+    expect(body).toContain("https://p0-creator-media-private.douyin.com/fixture-1.image")
+    expect(body).not.toContain("wesight-asset://")
+    expect(body).not.toContain("［图片")
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(skip).not.toHaveBeenCalled()
+    expect(document.querySelector(".semi-modal")).toBeNull()
+    expect(result.warnings.join(" ")).not.toContain("未能通过")
+    expect(clicked).not.toHaveBeenCalled()
+  })
+
   test("leaves a placeholder and a warning when the editor cannot upload an image", async () => {
     document.body.innerHTML = fixture("netease")
     const complete = vi.fn()

@@ -3,7 +3,6 @@ import {
   baijiahaoArticleAdapter,
   dayuArticleAdapter,
   dongchediArticleAdapter,
-  douyinArticleAdapter,
   eastmoneyArticleAdapter,
   kuaichuanArticleAdapter,
   neteaseArticleAdapter,
@@ -16,6 +15,7 @@ import {
   yidianArticleAdapter,
   zsxqArticleAdapter
 } from "~platforms/article-media/sites"
+import { douyinArticleAdapter } from "~platforms/article-media/douyin"
 import { weixinArticleAdapter } from "~platforms/article-media/weixin"
 import type { ARTICLE_MEDIA_PLATFORMS } from "~platforms/catalog/article-media"
 import type { PlatformAdapter } from "~platforms/types"

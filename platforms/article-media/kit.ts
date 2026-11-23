@@ -48,6 +48,12 @@ export interface ArticleEditorSpec {
   imageTriggers?: string[]
   /** The editor uploads image files pasted into the body. */
   pasteImages?: boolean
+  /**
+   * Site-driven image upload for editors whose image tool is a dialog (e.g. a
+   * crop step that must be confirmed). Resolves true once the file was handed
+   * over; the filler then waits for the uploaded image to appear.
+   */
+  uploadImage?: (file: File) => Promise<boolean>
   /** File inputs that set the article cover. */
   coverInputs?: string[]
   /** Reminders always returned, e.g. 分类 / 声明 / 发布设置. */
@@ -79,7 +85,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => window.setTimeout(resolve, ms))
 }
 
-async function waitFor<T>(probe: () => T | null | undefined, timeoutMs: number, interval = 250): Promise<T | null> {
+export async function waitFor<T>(probe: () => T | null | undefined, timeoutMs: number, interval = 250): Promise<T | null> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = probe()
@@ -274,6 +280,14 @@ async function uploadThroughEditor(
   context: PrepareDraftContext,
   asset: PublishAssetV1
 ): Promise<string | null> {
+  if (spec.uploadImage) {
+    const previous = snapshotImages(editor)
+    const file = dataUrlToFile(await context.getAssetData(asset), asset)
+    if (await spec.uploadImage(file)) {
+      const url = await waitForNewImage(editor, previous)
+      if (url) return url
+    }
+  }
   if (spec.imageInputs?.length) {
     let input = first<HTMLInputElement>(spec.imageInputs)
     if (!input && spec.imageTriggers?.length) {
