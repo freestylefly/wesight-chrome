@@ -58,6 +58,8 @@ export interface ArticleEditorSpec {
   prepareHtml?: (html: string) => string
   /** File inputs that set the article cover. */
   coverInputs?: string[]
+  /** Optional confirmation button text after uploading a cover (e.g. a crop modal). */
+  coverConfirmText?: string
   /** Reminders always returned, e.g. 分类 / 声明 / 发布设置. */
   notes: string[]
   /** How long to wait for the editor before reporting a page change. */
@@ -369,6 +371,18 @@ async function fillCover(spec: ArticleEditorSpec, context: PrepareDraftContext, 
   input.files = transfer.files
   input.dispatchEvent(new Event("change", { bubbles: true }))
   input.dispatchEvent(new Event("input", { bubbles: true }))
+  if (spec.coverConfirmText) {
+    const targetText = spec.coverConfirmText
+    const confirm = await waitFor(() => {
+      const buttons = Array.from(document.querySelectorAll<HTMLElement>("button, [role='button']"))
+      return buttons.find(button => !isHidden(button)
+        && !(button instanceof HTMLButtonElement && button.disabled)
+        && button.textContent?.trim() === targetText) ?? null
+    }, Math.min(5_000, imageTimeoutMs), 150)
+    if (confirm && safeClick(confirm)) {
+      return [`已自动上传并确认封面“${cover.fileName}”`]
+    }
+  }
   return [`已选择封面“${cover.fileName}”，如出现裁剪框请手动确认`]
 }
 
@@ -399,10 +413,12 @@ async function prepareArticleDraft(spec: ArticleEditorSpec, context: PrepareDraf
   if (assets.length) context.reportProgress?.(`正在通过${config.shortLabel}编辑器上传图片`)
   for (const asset of assets) {
     let url: string | null = null
-    try {
-      url = await uploadThroughEditor(spec, body, context, asset)
-    } catch {
-      url = null
+    if (spec.uploadImage || urls.size > 0 || missing.size === 0) {
+      try {
+        url = await uploadThroughEditor(spec, body, context, asset)
+      } catch {
+        url = null
+      }
     }
     if (url) {
       urls.set(asset.id, url)
