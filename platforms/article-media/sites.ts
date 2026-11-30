@@ -111,12 +111,22 @@ export const smzdmArticleAdapter = createArticleAdapter({
   loginMessage: "请先登录什么值得买",
   loginHosts: ["zhiyou.smzdm.com"],
   loginTexts: QR_LOGIN_TEXTS,
+  async beforeFill() {
+    if (!/^\/tougao\/?$/i.test(location.pathname)) return null
+    const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]"))
+    const link = anchors.find(anchor => /发布新文章|写文章/.test(anchor.textContent ?? "")) ?? null
+    if (link?.href && link.href !== location.href) {
+      return { draftUrl: link.href, warnings: [], editorPending: true }
+    }
+    return null
+  },
   title: ["input[placeholder*='标题']", "textarea[placeholder*='标题']", ...TITLE_FALLBACKS],
   body: BODY_FALLBACKS,
   digest: DIGEST_FALLBACKS,
   tags: TAG_FALLBACKS,
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
   coverInputs: COVER_FALLBACKS,
   notes: ["投稿类型、关联商品、封面和频道请在什么值得买投稿页确认"]
 })
