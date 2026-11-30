@@ -37,13 +37,23 @@ export const baijiahaoArticleAdapter = createArticleAdapter({
   loginHosts: ["passport.baidu.com"],
   loginTexts: ["登录百家号", ...QR_LOGIN_TEXTS],
   isLoggedOut: () => /\/builder\/theme\/bjh\/login/i.test(location.pathname),
-  title: ["textarea[placeholder*='请输入标题']", "input[placeholder*='请输入标题']", ...TITLE_FALLBACKS],
-  // The news editor is a UEditor instance rendered into a same-origin iframe.
+  title: [
+    "textarea[placeholder*='请输入标题']",
+    "input[placeholder*='请输入标题']",
+    "[contenteditable='true'][data-placeholder*='标题']",
+    "[contenteditable='true'][aria-placeholder*='标题']",
+    "[class*='title' i] [contenteditable='true']",
+    "[class*='title' i] textarea",
+    "[class*='title' i] input[type='text']",
+    ...TITLE_FALLBACKS
+  ],
+  // The news editor is a UEditor instance rendered into a same-origin iframe or rich contenteditable.
   body: ["iframe#ueditor_0", "iframe[id^='ueditor_']", ...BODY_FALLBACKS],
   digest: DIGEST_FALLBACKS,
   tags: TAG_FALLBACKS,
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
   coverInputs: COVER_FALLBACKS,
   notes: ["封面（单图/三图）、分类和作者声明请在百家号编辑页确认"]
 })
