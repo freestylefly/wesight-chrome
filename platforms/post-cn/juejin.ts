@@ -13,6 +13,7 @@ export const juejinPostAdapter = createPostCnAdapter({
     ".rich-input[contenteditable='true']"
   ],
   imageInput: IMAGE_INPUTS,
+  pasteImages: true,
   topics: "none",
   loginText: /(?:登录掘金|手机登录|扫码登录|密码登录)/,
   textLimit: 1000
