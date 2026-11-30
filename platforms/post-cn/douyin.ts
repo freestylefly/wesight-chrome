@@ -9,10 +9,13 @@ export const douyinPostAdapter = createPostCnAdapter({
   imagesFirst: true,
   requiresImages: true,
   imageInput: IMAGE_INPUTS,
+  pasteImages: true,
   editor: [
     "[contenteditable='true'][data-placeholder*='作品描述']",
     "[contenteditable='true'][data-placeholder*='简介']",
     "[contenteditable='true'][data-placeholder*='描述']",
+    ".zone-container[contenteditable='true']",
+    "[contenteditable='true'][role='textbox']",
     "textarea[placeholder*='描述']"
   ],
   title: ["input[placeholder*='作品标题']", "input[placeholder*='标题']"],
