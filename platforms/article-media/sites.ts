@@ -70,6 +70,7 @@ export const neteaseArticleAdapter = createArticleAdapter({
   tags: TAG_FALLBACKS,
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
   coverInputs: COVER_FALLBACKS,
   notes: ["封面、分类和原创/转载声明请在网易号编辑页确认"]
 })
