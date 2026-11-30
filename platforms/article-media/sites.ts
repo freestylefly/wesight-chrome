@@ -247,6 +247,7 @@ export const autohomeArticleAdapter = createArticleAdapter({
   tags: TAG_FALLBACKS,
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
   coverInputs: COVER_FALLBACKS,
   notes: ["关联车系、封面和分类请在车家号编辑页确认"]
 })
