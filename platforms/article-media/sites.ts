@@ -216,6 +216,7 @@ export const topnewsArticleAdapter = createArticleAdapter({
   tags: TAG_FALLBACKS,
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
   coverInputs: COVER_FALLBACKS,
   notes: ["封面、栏目和发布设置请在顶端号编辑页确认"]
 })
