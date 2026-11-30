@@ -140,7 +140,9 @@ export const xueqiuArticleAdapter = createArticleAdapter({
   digest: DIGEST_FALLBACKS,
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
   coverInputs: COVER_FALLBACKS,
+  coverConfirmText: "确认裁剪",
   notes: ["股票标签、封面和专栏设置请在雪球编辑页确认"]
 })
 
