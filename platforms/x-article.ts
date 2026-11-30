@@ -43,13 +43,22 @@ function fromDataUrl(dataUrl: string, asset: PublishAssetV1): File {
 async function prepare(context: PrepareDraftContext): Promise<PrepareDraftResult> {
   const document = new DOMParser().parseFromString(sanitizePlatformHtml(context.task.article.html), "text/html")
   const allImages = Array.from(document.querySelectorAll("img"))
+  let skippedUnresolved = 0
+  for (const image of allImages) {
+    const src = (image.getAttribute("src") ?? "").trim()
+    if (!src || (!/^wesight-asset:\/\//i.test(src) && !/^https?:\/\//i.test(src))) {
+      image.remove()
+      skippedUnresolved++
+    }
+  }
+  const resolvableImages = Array.from(document.querySelectorAll("img"))
   const requestedCover = context.task.article.coverAssetId ? `wesight-asset://${context.task.article.coverAssetId}` : null
-  const supported = supportedXImages(allImages.map(image => image.getAttribute("src") ?? ""), requestedCover, context.task.assets)
+  const supported = supportedXImages(resolvableImages.map(image => image.getAttribute("src") ?? ""), requestedCover, context.task.assets)
   const skippedFormats = supported.skipped
   const checkpoints = await getLocal<Record<string, Checkpoint>>(CHECKPOINT_KEY) ?? {}
   for (const source of checkpoints[context.task.taskId]?.unsupportedImages ?? []) skippedFormats.add(source)
-  for (const image of allImages) if (skippedFormats.has(image.getAttribute("src") ?? "")) image.remove()
-  const images = allImages.filter(image => !skippedFormats.has(image.getAttribute("src") ?? ""))
+  for (const image of resolvableImages) if (skippedFormats.has(image.getAttribute("src") ?? "")) image.remove()
+  const images = resolvableImages.filter(image => !skippedFormats.has(image.getAttribute("src") ?? ""))
   let cover = supported.cover && !skippedFormats.has(supported.cover) ? supported.cover : null
   const plan = xImagePlan(images.map(image => image.getAttribute("src") ?? ""), cover)
   const skipExcess = context.task.targetOptions?.xArticle?.skipExcessImages === true
@@ -62,6 +71,7 @@ async function prepare(context: PrepareDraftContext): Promise<PrepareDraftResult
   const warnings = limited.truncated ? ["X 文章标题超过 100 字，已截断"] : []
   if (skipExcess && plan.skipped) warnings.push(`X 已跳过超出上限的 ${plan.skipped} 张正文图片，全部文字已保留`)
   const resultWarnings = () => [
+    ...(skippedUnresolved ? [`X 已跳过 ${skippedUnresolved} 张未导入数据的本地图片，全部文字已保留`] : []),
     ...(skippedFormats.size ? [`X 已跳过 ${skippedFormats.size} 张不支持格式的图片（如 GIF），全部文字已保留${requestedCover && !cover ? "；封面也已跳过，请在 X 编辑页补充" : ""}`] : []),
     ...warnings
   ]
