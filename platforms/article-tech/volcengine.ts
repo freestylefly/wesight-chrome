@@ -12,6 +12,6 @@ export const volcengineArticleAdapter = createTechArticleAdapter({
     { selector: "textarea[placeholder*='Markdown' i], textarea[placeholder*='正文']", mode: "markdown" },
     { selector: ".ProseMirror[contenteditable='true'], [contenteditable='true'][role='textbox']", mode: "rich" }
   ],
-  loginHosts: ["console.volcengine.com"],
+  loginHosts: ["console.volcengine.com", "signin.volcengine.com"],
   settingsHint: "标签、分类与封面请在火山引擎开发者社区发布设置中确认"
 })
