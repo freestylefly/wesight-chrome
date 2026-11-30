@@ -149,9 +149,27 @@ function uploadFailureMessage(): string | null {
   return null
 }
 
-async function uploadImages(context: PrepareDraftContext): Promise<void> {
+function findComposerImageInput(editor: Element): HTMLInputElement | null {
+  for (let current: Element | null = editor.parentElement; current && current !== document.body; current = current.parentElement) {
+    for (const selector of IMAGE_INPUT_SELECTORS) {
+      const match = current.querySelector<HTMLInputElement>(selector)
+      if (match) return match
+    }
+  }
+  return null
+}
+
+async function uploadImages(context: PrepareDraftContext, editor: Element): Promise<void> {
   if (!context.task.assets.length) return
-  const input = await waitForAny<HTMLInputElement>(IMAGE_INPUT_SELECTORS, 15_000)
+  let input = findComposerImageInput(editor)
+  if (!input) {
+    const deadline = Date.now() + 15_000
+    while (Date.now() < deadline && !input) {
+      input = findComposerImageInput(editor)
+      if (!input) await delay(250)
+    }
+  }
+  if (!input) input = await waitForAny<HTMLInputElement>(IMAGE_INPUT_SELECTORS, 1_500)
   if (!input) throw new PlatformPageChangedError(config.label, "图片上传控件")
   const files = await Promise.all(context.task.assets.map(async asset => (
     dataUrlToFile(await context.getAssetData(asset), asset)
@@ -241,7 +259,7 @@ async function prepareDraft(context: PrepareDraftContext) {
       cancelled: () => disposed
     })
   } else {
-    await uploadImages(context)
+    await uploadImages(context, editor)
   }
   const circle = context.task.targetOptions?.jikePost?.circle?.trim() ?? ""
   const circleSelected = circle ? await chooseCircle(circle) : false
