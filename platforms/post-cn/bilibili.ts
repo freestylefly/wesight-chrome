@@ -15,6 +15,7 @@ export const bilibiliPostAdapter = createPostCnAdapter({
   title: ["input[placeholder*='标题']"],
   titleLimit: 20,
   imageInput: IMAGE_INPUTS,
+  pasteImages: true,
   topics: "hash-pair",
   loginText: /(?:扫描二维码登录|密码登录|短信登录|登录后你可以)/,
   textLimit: 1000
