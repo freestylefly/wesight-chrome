@@ -4,7 +4,13 @@ import { createTechArticleAdapter } from "~platforms/article-tech/site"
 export const jianshuArticleAdapter = createTechArticleAdapter({
   id: "jianshu-article",
   siteName: "简书",
-  titleSelectors: ["input[placeholder*='标题']", "input[name='title']", "#root input[type='text']:not([placeholder*='搜索'])"],
+  titleSelectors: [
+    "input[placeholder*='标题']",
+    "input[name='title']",
+    "input[value='无标题文章']",
+    "input._24i7u",
+    "#root input[type='text']:not([placeholder*='搜索']):not([placeholder*='文集']):not([name='name'])"
+  ],
   editors: [
     { selector: "#arthur-editor", mode: "markdown" },
     { selector: ".CodeMirror", mode: "markdown" },
