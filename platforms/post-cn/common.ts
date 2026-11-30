@@ -2,7 +2,7 @@ import { noteSelector } from "~lib/page-trace"
 import { postAssetFile, postVideoAsset } from "~lib/post-media"
 import type { POST_CN_PLATFORMS } from "~platforms/catalog/post-cn"
 import { PLATFORM_CONFIG } from "~platforms/config"
-import { fillEditable, fillTextControl, loginPageDetected, waitForAny } from "~platforms/dom"
+import { fillEditable, fillTextControl, loginPageDetected } from "~platforms/dom"
 import { PlatformPageChangedError, type PlatformAdapter, type PrepareDraftContext, type PrepareDraftResult } from "~platforms/types"
 import type { PublishAssetV1 } from "~types/protocol"
 
@@ -30,6 +30,8 @@ export interface PostCnSpec {
   modeLabels?: string[]
   /** Image file input selectors. Omitted when images cannot be added automatically. */
   imageInput?: string[]
+  /** Fall back to pasting image files into the editor when no file input is mounted. */
+  pasteImages?: boolean
   /** The text editor only appears after images are chosen (e.g. 抖音图文). */
   imagesFirst?: boolean
   /** The platform rejects image-text posts without at least one image. */
@@ -42,7 +44,14 @@ export interface PostCnSpec {
 }
 
 const IMAGE_FAILURE = /(?:上传失败|图片失败|重试上传|格式不支持|图片过大|超出.{0,6}限制)/
-export const IMAGE_INPUTS = ["input[type='file'][accept*='image']", "input[type='file'][accept*='.jpg']", "input[type='file'][accept*='.png']"]
+export const IMAGE_INPUTS = [
+  "input[type='file'][accept*='image']",
+  "input[type='file'][accept*='.jpg']",
+  "input[type='file'][accept*='.jpeg']",
+  "input[type='file'][accept*='.png']",
+  "input[type='file'][accept*='webp']",
+  "input[type='file']:not([accept*='video']):not([accept*='.mp4'])"
+]
 /** Final-action labels the adapters must never click, whatever a spec says. */
 const FINAL_ACTIONS = new Set(["发布", "发表", "发送", "提交", "立即发布", "发布动态", "发布作品", "发布想法", "发布沸点","发布笔记", "确认发布", "发微头条", "发广播"])
 
@@ -207,15 +216,74 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     }
   }
 
+  function findBestImageInput(selectors: readonly string[]): HTMLInputElement | null {
+    let fallback: HTMLInputElement | null = null
+    for (const selector of selectors) {
+      for (const input of Array.from(document.querySelectorAll<HTMLInputElement>(selector))) {
+        if (input.disabled) continue
+        if (input.parentElement && visible(input.parentElement)) {
+          noteSelector(selector)
+          return input
+        }
+        if (!fallback) fallback = input
+      }
+    }
+    return fallback
+  }
+
+  async function waitForImageInput(selectors: readonly string[], timeoutMs: number): Promise<HTMLInputElement | null> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const found = findBestImageInput(selectors)
+      if (found || Date.now() >= deadline) return found
+      await delay(200)
+    }
+  }
+
   async function waitForEditor(): Promise<TextControl | null> {
     let editor = await waitForVisible<TextControl>(spec.editor, spec.composerLabels?.length ? 1_500 : 12_000)
     if (editor || !spec.composerLabels?.length) return editor
     // The opener lives on the page; a matching control inside an open composer
     // (dialog or form) may be that composer's own submit button.
-    const opener = findAction(spec.composerLabels)
+    const opener = await waitForVisibleAction(spec.composerLabels, 5_000)
     if (opener && !opener.closest("[role='dialog'], dialog, form, [aria-modal='true']")) opener.click()
     editor = await waitForVisible<TextControl>(spec.editor, 12_000)
     return editor
+  }
+
+  async function pasteImagesIntoEditor(
+    context: PrepareDraftContext,
+    editor: HTMLElement,
+    images: PublishAssetV1[],
+    warnings: string[]
+  ): Promise<boolean> {
+    if (typeof ClipboardEvent === "undefined" || typeof DataTransfer === "undefined") return false
+    const baseline = previewCount(document)
+    let reported = 0
+    for (const asset of images) {
+      checkCancelled()
+      const file = await postAssetFile(context, asset)
+      editor.focus()
+      const transfer = new DataTransfer()
+      transfer.items.add(file)
+      editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }))
+      const target = reported + 1
+      const deadline = Date.now() + 6_000
+      while (reported < target && Date.now() < deadline) {
+        checkCancelled()
+        const completed = Math.min(target, previewCount(document) - baseline)
+        while (reported < completed) context.uploadProgress?.complete(images[reported++]!)
+        if (reported >= target) break
+        await delay(200)
+      }
+      if (reported < target) {
+        if (reported === 0) return false
+        images.slice(reported).forEach(item => context.uploadProgress?.skip?.(item))
+        warnings.push(`未能确认${spec.name}图片全部上传完成（识别到 ${reported}/${images.length} 张），请在编辑页检查`)
+        return true
+      }
+    }
+    return reported > 0
   }
 
   async function uploadImages(context: PrepareDraftContext, editor: Element | null, warnings: string[]): Promise<void> {
@@ -226,8 +294,19 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
       warnings.push(`${spec.name}暂不支持自动添加图片，请在编辑页手动添加 ${images.length} 张图片`)
       return
     }
-    const input = await waitForAny<HTMLInputElement>(spec.imageInput, 15_000)
-    if (!input) throw new PlatformPageChangedError(spec.name, "图片上传控件")
+    const input = await waitForImageInput(spec.imageInput, spec.pasteImages && editor ? 5_000 : 15_000)
+    if (!input) {
+      if (spec.pasteImages && editor instanceof HTMLElement) {
+        const pasted = await pasteImagesIntoEditor(context, editor, images, warnings)
+        if (pasted) return
+        if (!spec.requiresImages) {
+          images.forEach(asset => context.uploadProgress?.skip?.(asset))
+          warnings.push(`${spec.name}未找到图片上传控件，请在编辑页手动添加 ${images.length} 张图片`)
+          return
+        }
+      }
+      throw new PlatformPageChangedError(spec.name, "图片上传控件")
+    }
     const root = uploadRoot(input, editor)
     const baseline = previewCount(root)
     // A multi-select input takes every image in order; otherwise feed them one by one.
@@ -287,7 +366,8 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     if (spec.requiresImages && !imageAssets(context).length) throw new Error(`${spec.name}至少需要一张图片，请添加图片后重试`)
 
     await switchMode()
-    if (spec.imagesFirst) await uploadImages(context, null, warnings)
+    const uploadBeforeEditor = Boolean(spec.imagesFirst && !firstVisible(spec.editor))
+    if (uploadBeforeEditor) await uploadImages(context, null, warnings)
 
     const editor = await waitForEditor()
     if (!editor) throw new PlatformPageChangedError(spec.name, "正文编辑器")
@@ -306,12 +386,14 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     await fillTitle(meaningfulTitle(article.title), warnings)
     if (content) {
       fillControl(editor, content)
-      await delay(300)
       const expected = compact(content).slice(0, 16)
+      for (let attempt = 0; attempt < 5 && !compact(controlText(editor)).includes(expected); attempt += 1) {
+        await delay(200)
+      }
       if (!compact(controlText(editor)).includes(expected)) throw new Error(`${spec.name}正文填充失败，请重试`)
     }
 
-    if (!spec.imagesFirst) await uploadImages(context, editor, warnings)
+    if (!uploadBeforeEditor) await uploadImages(context, editor, warnings)
     checkCancelled()
     return { draftUrl: location.href, warnings }
   }
