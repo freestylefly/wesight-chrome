@@ -37,6 +37,8 @@ export interface TechArticleSite {
   newDraftTexts?: readonly string[]
   /** Non-button elements (e.g. a styled DIV) that may carry one of newDraftTexts. */
   newDraftSelectors?: readonly string[]
+  /** Text of first-time welcome/guide modal buttons to dismiss before locating the editor. */
+  dismissModalTexts?: readonly string[]
   /** For sites whose editor URL needs the user id: the editor URL derived from the current page. */
   editorRoute?: () => string | null
   /** Shown after filling, e.g. which publish settings still need the user. */
@@ -87,6 +89,13 @@ function assertNotBlocked(site: TechArticleSite): void {
 
 async function openEditorPage(site: TechArticleSite, label: string): Promise<void> {
   assertNotBlocked(site)
+  if (site.dismissModalTexts?.length) {
+    const dismiss = findActionByText(site.dismissModalTexts)
+    if (dismiss) {
+      dismiss.click()
+      await new Promise(resolve => window.setTimeout(resolve, 400))
+    }
+  }
   if (findEditor(site.editors)) return
   if (site.editorRoute) {
     const target = site.editorRoute()
