@@ -13,6 +13,7 @@ export const toutiaoPostAdapter = createPostCnAdapter({
     "[contenteditable='true'][role='textbox']"
   ],
   imageInput: IMAGE_INPUTS,
+  pasteImages: true,
   topics: "hash-pair",
   loginText: /(?:扫码登录|验证码登录|手机号登录|账密登录)/,
   textLimit: 2000
