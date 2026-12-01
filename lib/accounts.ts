@@ -436,9 +436,21 @@ function logProbe(platformId: PlatformId, result: AccountProbeResult): void {
 }
 
 /** Account state plus how it was decided; used by the diagnostics self-check. */
+/**
+ * Site access is granted per platform: B站动态 needs t.bilibili.com even when B站专栏's
+ * hosts are granted, so check it before reusing another platform's account probe.
+ */
+async function ownGrantMissing(platformId: PlatformId): Promise<boolean> {
+  if (findPlatformDefinition(platformId)?.permission !== "optional") return false
+  return (await platformsMissingPermission([platformId])).length > 0
+}
+
 export async function probeAccountDetailed(platformId: PlatformId): Promise<AccountProbeResult> {
   const source = probeSource(platformId)
   if (source !== platformId) {
+    if (findPlatformDefinition(platformId)?.permission === "optional" && await ownGrantMissing(platformId)) {
+      return { account: { state: "permission_missing", checkedAt: new Date().toISOString() }, trace: { method: "permission", steps: [] } }
+    }
     const shared = await probeAccountDetailed(source)
     return { account: shared.account, trace: { ...shared.trace, method: "shared-account", source, note: shared.trace.note ?? `沿用${source}（检测方式：${shared.trace.method}）` } }
   }
@@ -455,6 +467,11 @@ const accountPending = new Map<PlatformId, Promise<AccountRecord>>()
 /** Concurrent callers (and platforms sharing one account) get the same promise. */
 export function probeAccount(platformId: PlatformId): Promise<AccountRecord> {
   const source = probeSource(platformId)
+  if (source !== platformId && findPlatformDefinition(platformId)?.permission === "optional") {
+    return ownGrantMissing(platformId).then(missing => missing
+      ? { state: "permission_missing", checkedAt: new Date().toISOString() } as AccountRecord
+      : probeAccount(source))
+  }
   const active = accountPending.get(source)
   if (active) return active
   const result = probeAccountDetailed(source).then(value => value.account).finally(() => accountPending.delete(source))

@@ -66,6 +66,11 @@ describe("browser account probes", () => {
     expect(await probeAccount("douyin-post")).toMatchObject({ state: "permission_missing" })
     expect(fetch).not.toHaveBeenCalled()
   })
+  test("checks a platform's own site access before reusing a shared account probe", async () => {
+    permissionContains.mockImplementation(async ({ origins }: { origins: string[] }) => !origins.some(origin => origin.includes("t.bilibili.com")))
+    expect(await probeAccount("bilibili-post")).toMatchObject({ state: "permission_missing" })
+    expect(fetch).not.toHaveBeenCalled()
+  })
   test("reads the Douyin creator account through the catalog probe", async () => {
     vi.mocked(fetch).mockResolvedValue(json({ status_code: 0, user: { nickname: "抖音作者", avatar_thumb: { url_list: ["https://example.com/a.jpg"] } } }))
     expect(await probeAccount("douyin-article")).toMatchObject({ state: "logged_in", name: "抖音作者", avatar: "https://example.com/a.jpg" })
