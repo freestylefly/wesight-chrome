@@ -1,6 +1,6 @@
 # Chrome Web Store 权限理由
 
-以下英文可复制到开发者后台对应字段。内容依据当前 Manifest 的五项权限、固定网站权限及可选网站权限编写。
+以下英文可复制到开发者后台对应字段。内容依据当前 Manifest 的五项权限、固定网站权限及可选网站权限编写。1.2.0 起，新增平台不再写进固定网站权限，而是在用户选择或登录该平台时按平台申请可选网站权限，见文末「可选网站权限」两节。
 
 ## 单一用途
 
@@ -11,7 +11,7 @@ Prepare user-provided articles and social posts as drafts on selected publishing
 ## storage：本机草稿与配置
 
 ```text
-Store the user's current article and social-post drafts, selected media, publishing preferences, platform account display information, task progress and retry checkpoints locally. Storage also holds the WeSight refresh token and Obsidian pairing configuration; short-lived access tokens and task credentials use session storage. Locally stored diagnostic logs are filtered for secrets and limited to 100 entries. This enables draft editing, account display, connection recovery and retries within the extension's draft-preparation purpose.
+Store the user's current article and social-post drafts, selected media, publishing preferences, platform account display information, task progress and retry checkpoints locally. Storage also holds the WeSight refresh token and Obsidian pairing configuration; short-lived access tokens and task credentials use session storage. Locally stored diagnostic logs are filtered for secrets and limited to 600 entries. This enables draft editing, account display, connection recovery and retries within the extension's draft-preparation purpose.
 ```
 
 ## alarms：本机通道检测
@@ -29,7 +29,7 @@ Identify and reuse existing tabs for supported publishing platforms, read their 
 ## scripting：填充编辑器与检测账号
 
 ```text
-Run packaged extension functions in supported platform tabs to identify the signed-in account, fill article editors and upload the user's selected media using the platform's existing editor and session. Some editors require execution in the page's main world to access their native editor or upload APIs. Injected functions are included in the extension package and are restricted to supported platform workflows. Draft preparation ends with user review; final publication remains a manual action on the platform.
+Run packaged extension functions in supported platform tabs to identify the signed-in account, fill article editors and upload the user's selected media using the platform's existing editor and session. Some editors require execution in the page's main world to access their native editor or upload APIs. Injected functions are included in the extension package and are restricted to supported platform workflows. For platforms whose site access the user granted at runtime, the extension registers its packaged platform content script for exactly those granted hosts, and unregisters it when access is removed. Draft preparation ends with user review; final publication remains a manual action on the platform.
 ```
 
 ## declarativeNetRequestWithHostAccess：登录回调
@@ -43,7 +43,7 @@ Install a temporary session redirect rule for the exact WeSight sign-in completi
 后台若只提供一个 Host permission justification 字段，可使用以下完整说明；后续各组便于逐项核对。
 
 ```text
-Supported platform hosts identify the signed-in account and prepare user-selected drafts on Zhihu, CSDN, Juejin, Bilibili, Toutiao, Weibo, Xiaohongshu, Jike and X. Their account, login and upload hosts support these workflows through existing browser sessions. The user confirms final publication. 127.0.0.1 connects to the paired local WeSight Obsidian service to import content and report progress. api.wesight.ai handles sign-in, token exchange/refresh, account display and membership checks; article text, social-post text and media are not sent there. upload.x.com receives X article images. Public scripts from abs.twimg.com are fetched without login credentials only to parse X article API operation identifiers, feature names and the public authorization value as data. Downloaded JavaScript is never evaluated, injected, imported or executed. All executable extension logic is packaged with the extension.
+Supported platform hosts identify the signed-in account and prepare user-selected drafts on Zhihu, CSDN, Juejin, Bilibili, Toutiao, Weibo, Xiaohongshu, Jike and X. Their account, login and upload hosts support these workflows through existing browser sessions. The user confirms final publication. Other supported platforms are not granted at installation: their exact hosts are requested as optional access only when the user selects or signs into that platform. 127.0.0.1 connects to the paired local WeSight Obsidian service to import content and report progress. api.wesight.ai handles sign-in, token exchange/refresh, account display and membership checks; article text, social-post text and media are not sent there. upload.x.com receives X article images. Public scripts from abs.twimg.com are fetched without login credentials only to parse X article API operation identifiers, feature names and the public authorization value as data. Downloaded JavaScript is never evaluated, injected, imported or executed. All executable extension logic is packaged with the extension.
 ```
 
 ## 本机 Obsidian 通道
@@ -142,13 +142,51 @@ Identify the current X account and prepare the user's X article or social-post c
 Fetch publicly available X JavaScript files without login credentials to read the current metadata needed by the X article draft API. The extension only parses operation identifiers, feature names and the public authorization value as text data. Downloaded JavaScript is never evaluated, injected, imported or executed. Request URLs are additionally checked in packaged code against the allowed public script URL patterns. All draft-preparation logic is included in the extension package.
 ```
 
-## 可选网站权限：文章链接导入
+## 可选网站权限：文章链接导入与按需授权的平台
 
 适用：`https://*/*`、`http://*/*`
 
 ```text
 Request optional website access when the user clicks Import Link to import an article URL they supplied. Users may choose articles from arbitrary websites, and article images or redirects may use separate hosts, so HTTP and HTTPS host access is needed for this import feature. The extension fetches the supplied article, extracts its title and body, downloads its images, and saves the resulting editable draft locally. Article requests use the browser's existing session for that site; image downloads omit login credentials. Imported content is sent to a publishing platform only when the user starts synchronization to that platform. Access is optional and is not requested at installation; refusing it leaves local-file import, direct composition and paired Obsidian workflows available. The extension does not crawl unrelated pages or collect browsing history.
+
+The same optional access also covers additional supported publishing platforms. When the user selects one of them for synchronization, or clicks its sign-in or grant-access button, the extension requests access only to that platform's exact editor, login and upload hosts, never to all websites. After the user grants it, the extension detects the signed-in account and prepares the user's draft on that platform in the same way as the built-in platforms; the user confirms final publication. Refusing leaves every other platform available, and access can be removed at any time in the extension's site settings.
 ```
+
+### 按需授权的平台与域名（核对用，不必复制）
+
+用户只会被请求自己选择的平台的这些精确域名，从不请求“所有网站”。下表依据 `platforms/catalog` 中 `permission: "optional"` 且未隐藏的平台整理；隐藏的平台不会出现在界面上，也不会被请求。
+
+| 平台 | 申请的域名 |
+| --- | --- |
+| 51CTO 博客 | blog.51cto.com、home.51cto.com |
+| 阿里云开发者社区 | developer.aliyun.com、account.aliyun.com、signin.aliyun.com、passport.aliyun.com |
+| 腾讯云开发者社区 | cloud.tencent.com |
+| 火山引擎开发者社区 | developer.volcengine.com、console.volcengine.com |
+| OSChina 博客 | my.oschina.net、www.oschina.net |
+| 简书 | www.jianshu.com |
+| 少数派 | sspai.com |
+| 人人都是产品经理 | www.woshipm.com |
+| 微信公众号文章 | mp.weixin.qq.com |
+| 企鹅号文章 | om.qq.com |
+| 百家号文章、百家号动态 | baijiahao.baidu.com、passport.baidu.com |
+| 网易号文章 | mp.163.com |
+| 抖音文章、抖音图文 | creator.douyin.com |
+| 知识星球文章、知识星球主题 | wx.zsxq.com |
+| 什么值得买文章 | post.smzdm.com、zhiyou.smzdm.com |
+| 雪球文章 | mp.xueqiu.com |
+| 雪球动态 | www.xueqiu.com、xueqiu.com |
+| 东方财富财富号文章 | mp.eastmoney.com、passport2.eastmoney.com |
+| 大鱼号文章 | mp.dayu.com |
+| 顶端号文章 | mp.topnews.cn |
+| 汽车之家车家号文章 | creator.autohome.com.cn、account.autohome.com.cn |
+| 懂车帝懂车号文章 | mp.dcdapp.com |
+| 微头条 | mp.toutiao.com、sso.toutiao.com（已在固定权限中） |
+| 知乎想法 | www.zhihu.com（已在固定权限中） |
+| B站动态 | t.bilibili.com、passport.bilibili.com |
+| 掘金沸点 | juejin.cn、passport.juejin.cn（已在固定权限中） |
+| 快手图文 | cp.kuaishou.com、passport.kuaishou.com |
+| 脉脉动态 | maimai.cn |
+| 得到知识城邦 | www.dedao.cn |
 
 ## 远程代码字段说明
 
