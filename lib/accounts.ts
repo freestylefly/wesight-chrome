@@ -269,14 +269,16 @@ const PROBES: Partial<Record<PlatformId, Probe>> = {
     if (root.code === 200 && (text(data.nickName) || text(data.userName))) {
       return loggedIn(text(data.nickName) ?? text(data.userName), text(data.avatar))
     }
-    return status === 401 || root.code === 401 || root.code === 400101 ? LOGIN_REQUIRED : { state: "unknown" }
+    const code = String(root.code)
+    return status === 401 || code === "401" || code === "40001" || code === "400101" ? LOGIN_REQUIRED : { state: "unknown" }
   },
   async juejin(get) {
-    const { body } = await get("https://api.juejin.cn/user_api/v1/user/get")
+    const { status, body } = await get("https://api.juejin.cn/user_api/v1/user/get")
     const root = record(body)
     const data = record(root.data)
     if (root.err_no === 0 && text(data.user_name)) return loggedIn(text(data.user_name), text(data.avatar_large))
-    return root.err_no === 403 || root.err_no === 1 ? LOGIN_REQUIRED : { state: "unknown" }
+    const code = String(root.err_no)
+    return status === 401 || status === 403 || code === "403" || code === "1" || code === "2" ? LOGIN_REQUIRED : { state: "unknown" }
   },
   async "bilibili-article"(get) {
     const { body } = await get("https://api.bilibili.com/x/web-interface/nav")
@@ -286,10 +288,11 @@ const PROBES: Partial<Record<PlatformId, Probe>> = {
     return root.code === -101 || data.isLogin === false ? LOGIN_REQUIRED : { state: "unknown" }
   },
   async toutiao(get) {
-    const { body } = await get("https://mp.toutiao.com/mp/agw/media/get_media_info")
-    const user = record(record(record(body).data).user)
+    const { status, body } = await get("https://mp.toutiao.com/mp/agw/media/get_media_info")
+    const root = record(body)
+    const user = record(record(root.data).user)
     if (text(user.screen_name)) return loggedIn(text(user.screen_name), text(user.https_avatar_url))
-    return { state: "unknown" }
+    return status === 401 || status === 403 || String(root.code) === "100004" ? LOGIN_REQUIRED : { state: "unknown" }
   },
   async "weibo-article"(get) {
     const { status, body, url } = await get("https://weibo.com/")

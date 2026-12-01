@@ -130,10 +130,22 @@ describe("browser account probes", () => {
   test("distinguishes a definite expired session from a network or schema failure", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(json({ code: 401 }, 401))
     expect(await probeAccount("csdn")).toMatchObject({ state: "login_required" })
+    vi.mocked(fetch).mockResolvedValueOnce(json({ code: 40001, message: "未登录" }))
+    expect(await probeAccount("csdn")).toMatchObject({ state: "login_required" })
     vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Failed to fetch"))
     expect(await probeAccount("csdn")).toMatchObject({ state: "unknown" })
     vi.mocked(fetch).mockResolvedValueOnce(json({ code: 200, data: { changed: true } }))
     expect(await probeAccount("csdn")).toMatchObject({ state: "unknown" })
+  })
+  test("classifies definite logged-out API error codes for Juejin and Toutiao", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(json({ err_no: 2, err_msg: "must login" }))
+    expect(await probeAccount("juejin")).toMatchObject({ state: "login_required" })
+    vi.mocked(fetch).mockResolvedValueOnce(json({ err_no: 500, err_msg: "server busy" }))
+    expect(await probeAccount("juejin")).toMatchObject({ state: "unknown" })
+    vi.mocked(fetch).mockResolvedValueOnce(json({ code: 100004, message: "not login" }))
+    expect(await probeAccount("toutiao")).toMatchObject({ state: "login_required" })
+    vi.mocked(fetch).mockResolvedValueOnce(json({ code: 0, data: {} }))
+    expect(await probeAccount("toutiao")).toMatchObject({ state: "unknown" })
   })
   test("recognizes the current Weibo bootstrap even when the page includes login scripts", async () => {
     vi.mocked(fetch).mockResolvedValue(new Response('<script>window.$CONFIG={"user":{"idstr":"123456","screen_name":"微博用户"}};</script><script src="https://passport.weibo.com/login.js"></script>'))
