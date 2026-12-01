@@ -48,6 +48,8 @@ export interface ArticleEditorSpec {
   imageTriggers?: string[]
   /** The editor uploads image files pasted into the body. */
   pasteImages?: boolean
+  /** Whether synthetic paste events should bubble (set false when an ancestor duplicates paste handling). */
+  pasteBubbles?: boolean
   /** The editor uploads image files dropped onto the body. */
   dropImages?: boolean
   /**
@@ -195,15 +197,20 @@ function dispatchInput(element: HTMLElement): void {
   element.dispatchEvent(new EventConstructor("change", { bubbles: true }))
 }
 
-function dispatchPaste(element: HTMLElement, fill: (transfer: DataTransfer) => void): { dispatched: boolean; prevented: boolean } {
+function dispatchPaste(
+  element: HTMLElement,
+  fill: (transfer: DataTransfer) => void,
+  bubbles = true
+): { dispatched: boolean; prevented: boolean } {
   const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
   const ClipboardConstructor = view?.ClipboardEvent ?? globalThis.ClipboardEvent
-  if (typeof ClipboardConstructor === "undefined" || typeof DataTransfer === "undefined") {
+  const TransferConstructor = view?.DataTransfer ?? globalThis.DataTransfer
+  if (typeof ClipboardConstructor === "undefined" || typeof TransferConstructor === "undefined") {
     return { dispatched: false, prevented: false }
   }
-  const transfer = new DataTransfer()
+  const transfer = new TransferConstructor()
   fill(transfer)
-  const event = new ClipboardConstructor("paste", { bubbles: true, cancelable: true, clipboardData: transfer })
+  const event = new ClipboardConstructor("paste", { bubbles, cancelable: true, clipboardData: transfer })
   const notPrevented = element.dispatchEvent(event)
   return { dispatched: true, prevented: !notPrevented || event.defaultPrevented }
 }
@@ -298,7 +305,12 @@ function textProbe(html: string, fallback: string): string {
  * direct DOM write to avoid inserting the body twice. UEditor iframe bodies
  * keep their model in the DOM and are written directly.
  */
-export async function fillRichBody(element: HTMLElement, html: string, textFallback: string): Promise<void> {
+export async function fillRichBody(
+  element: HTMLElement,
+  html: string,
+  textFallback: string,
+  options: { pasteBubbles?: boolean } = {}
+): Promise<void> {
   const safeHtml = sanitizePlatformHtml(html)
   const probe = textProbe(safeHtml, textFallback)
   const expectedImages = (safeHtml.match(/<img\b/gi) ?? []).length
@@ -319,7 +331,7 @@ export async function fillRichBody(element: HTMLElement, html: string, textFallb
     const pasted = dispatchPaste(element, transfer => {
       transfer.setData("text/html", safeHtml)
       transfer.setData("text/plain", platformPlainText(safeHtml) || textFallback)
-    })
+    }, options.pasteBubbles ?? true)
     if (pasted.dispatched) {
       const waitMs = pasted.prevented ? pasteSettleMs : Math.min(300, pasteSettleMs)
       await waitFor(() => filled() || null, waitMs, 100)
@@ -330,14 +342,14 @@ export async function fillRichBody(element: HTMLElement, html: string, textFallb
 }
 
 /** Fills a title that may be an input, a textarea or a contenteditable block. */
-export function fillTitleControl(element: HTMLElement, title: string): void {
+export function fillTitleControl(element: HTMLElement, title: string, options: { pasteBubbles?: boolean } = {}): void {
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     fillTextControl(element, title)
     return
   }
   element.focus()
   selectContents(element)
-  dispatchPaste(element, transfer => transfer.setData("text/plain", title))
+  dispatchPaste(element, transfer => transfer.setData("text/plain", title), options.pasteBubbles ?? true)
   if ((element.textContent ?? "").trim() !== title) element.textContent = title
   dispatchInput(element)
 }
@@ -351,6 +363,7 @@ function dataUrlToFile(dataUrl: string, asset: PublishAssetV1): File {
 
 function remoteImages(root: ParentNode): Set<string> {
   return new Set(Array.from(root.querySelectorAll<HTMLImageElement>("img"))
+    .filter(image => !image.classList.contains("ProseMirror-separator"))
     .map(image => image.currentSrc || image.src)
     .filter(url => /^https?:\/\//i.test(url)))
 }
@@ -427,7 +440,7 @@ async function uploadThroughEditor(
     const previous = snapshotImages(editor)
     const file = dataUrlToFile(await context.getAssetData(asset), asset)
     editor.focus()
-    const pasted = dispatchPaste(editor, transfer => transfer.items.add(file))
+    const pasted = dispatchPaste(editor, transfer => transfer.items.add(file), spec.pasteBubbles ?? true)
     if (pasted.dispatched) {
       const url = await waitForNewImage(editor, previous)
       if (url) return url
@@ -442,15 +455,31 @@ async function uploadThroughEditor(
   return null
 }
 
+function localImageLabel(src: string, alt: string): string {
+  const cleaned = src.split(/[?#]/, 1)[0] ?? ""
+  const base = cleaned.split(/[\\/]/).filter(Boolean).pop() ?? ""
+  return base || alt.trim() || "未解析本地图片"
+}
+
 function withPlaceholders(html: string, missing: ReadonlyMap<string, PublishAssetV1>): string {
-  if (!missing.size) return html
+  if (!missing.size && !/<img\b/i.test(html)) return html
   const parsed = new DOMParser().parseFromString(html, "text/html")
   for (const image of Array.from(parsed.images)) {
-    const match = /^wesight-asset:\/\/([^?#]+)/.exec(image.getAttribute("src") ?? "")
-    const asset = match?.[1] ? missing.get(match[1]) : undefined
-    if (!asset) continue
+    const src = (image.getAttribute("src") ?? "").trim()
+    const match = /^wesight-asset:\/\/([^?#]+)/.exec(src)
+    if (match?.[1]) {
+      const asset = missing.get(match[1])
+      if (!asset) continue
+      const note = parsed.createElement("p")
+      note.textContent = `［图片：${asset.fileName}，请在此处手动插入］`
+      image.replaceWith(note)
+      continue
+    }
+    if (/^(?:https?:|data:image\/)/i.test(src)) continue
+    // Replace unresolved local/relative <img> tags (e.g. missing asset files)
+    // with text placeholders so editors like Dayu UEditor do not emit paste-failure banners.
     const note = parsed.createElement("p")
-    note.textContent = `［图片：${asset.fileName}，请在此处手动插入］`
+    note.textContent = `［图片：${localImageLabel(src, image.getAttribute("alt") ?? "")}，请在此处手动插入］`
     image.replaceWith(note)
   }
   return parsed.body.innerHTML
@@ -558,8 +587,8 @@ async function prepareArticleDraft(spec: ArticleEditorSpec, context: PrepareDraf
   const sanitized = sanitizePlatformHtml(replaceAssetTokens(withPlaceholders(context.task.article.html, missing), urls))
   const html = spec.prepareHtml ? spec.prepareHtml(sanitized) : sanitized
   const markdown = replaceAssetTokens(markdownPlaceholders(context.task.article.markdown, missing), urls)
-  fillTitleControl(title, limited.title)
-  await fillRichBody(body, html, markdown)
+  fillTitleControl(title, limited.title, { pasteBubbles: spec.pasteBubbles })
+  await fillRichBody(body, html, markdown, { pasteBubbles: spec.pasteBubbles })
 
   const digest = context.task.article.digest.trim()
   if (digest) {
