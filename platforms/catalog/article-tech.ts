@@ -3,7 +3,7 @@ import type { PlatformDefinition } from "~platforms/catalog/types"
 /** 国内技术社区文章（批 1a）. Owned by one batch; add entries only together with their adapters. */
 export const ARTICLE_TECH_PLATFORMS = [
   {
-    id: "cnblogs-article", group: "article", label: "博客园文章", shortLabel: "博客园", editorUrl: "https://i.cnblogs.com/articles/edit",
+    id: "cnblogs-article", hidden: true, group: "article", label: "博客园文章", shortLabel: "博客园", editorUrl: "https://i.cnblogs.com/articles/edit",
     loginCheckUrl: "https://i.cnblogs.com/",
     titleLimit: 100, accountKey: "cnblogs", hosts: ["i.cnblogs.com", "account.cnblogs.com", "passport.cnblogs.com"], permission: "optional", stage: "beta",
     brand: { glyph: "博", color: "#1e5aa8" }
@@ -14,13 +14,13 @@ export const ARTICLE_TECH_PLATFORMS = [
     brand: { glyph: "51", color: "#e3292f" }
   },
   {
-    id: "infoq-article", group: "article", label: "InfoQ 写作", shortLabel: "InfoQ", editorUrl: "https://xie.infoq.cn/draftbox",
+    id: "infoq-article", hidden: true, group: "article", label: "InfoQ 写作", shortLabel: "InfoQ", editorUrl: "https://xie.infoq.cn/draftbox",
     titleLimit: 60, accountKey: "infoq", hosts: ["xie.infoq.cn", "account.infoq.cn", "account.geekbang.org"], permission: "optional", stage: "beta",
     account: { url: "https://account.infoq.cn/serv/v1/user/auth", name: "data.nick", avatar: "data.avatar" },
     brand: { glyph: "Q", color: "#0a6c38" }
   },
   {
-    id: "segmentfault-article", group: "article", label: "思否文章", shortLabel: "思否", editorUrl: "https://segmentfault.com/write",
+    id: "segmentfault-article", hidden: true, group: "article", label: "思否文章", shortLabel: "思否", editorUrl: "https://segmentfault.com/write",
     loginCheckUrl: "https://segmentfault.com/user/settings",
     titleLimit: 100, accountKey: "segmentfault", hosts: ["segmentfault.com"], permission: "optional", stage: "beta",
     brand: { glyph: "思", color: "#009a61" }

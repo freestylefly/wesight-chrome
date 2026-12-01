@@ -30,6 +30,13 @@ export function catalogIdsInGroup<G extends PlatformGroup>(group: G): readonly C
   return PLATFORM_CATALOG.filter(entry => entry.group === group).map(entry => entry.id) as CatalogGroupId<G>[]
 }
 
+/** Platforms shown to users: the group's ids without the hidden ones. */
+export function listedIdsInGroup<G extends PlatformGroup>(group: G): readonly CatalogGroupId<G>[] {
+  return PLATFORM_CATALOG.filter(entry => entry.group === group && !("hidden" in entry && entry.hidden)).map(entry => entry.id) as CatalogGroupId<G>[]
+}
+
+export const LISTED_IDS = PLATFORM_CATALOG.filter(entry => !("hidden" in entry && entry.hidden)).map(entry => entry.id) as readonly CatalogPlatformId[]
+
 const BY_ID = new Map<string, PlatformDefinition>(PLATFORM_CATALOG.map(entry => [entry.id, entry]))
 
 export function platformDefinition(id: CatalogPlatformId): PlatformDefinition {

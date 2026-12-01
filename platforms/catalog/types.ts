@@ -38,6 +38,13 @@ export interface PlatformDefinition {
    */
   permission: "bundled" | "optional"
   stage: "stable" | "beta"
+  /**
+   * Kept out of the publish center, the popup and the list advertised to
+   * Obsidian until the platform passes an end-to-end check with a real account.
+   * Its adapter and account probe stay in place, so listing it again only means
+   * removing this flag.
+   */
+  hidden?: boolean
   media?: {
     /** Maximum images per post or article; omitted means no explicit limit. */
     images?: number

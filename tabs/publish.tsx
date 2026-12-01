@@ -56,7 +56,7 @@ import { isPermissionFailure, requestPlatformPermissions } from "~lib/optional-p
 import { findPlatformDefinition } from "~platforms/catalog"
 import { PLATFORM_CONFIG } from "~platforms/config"
 import type { ExtensionRequest, ExtensionResponse, PublishCenterState } from "~types/messages"
-import { ARTICLE_PLATFORM_IDS, type ArticlePlatformId, type PlatformId, type PlatformTaskState } from "~types/protocol"
+import { LISTED_ARTICLE_PLATFORM_IDS, type ArticlePlatformId, type PlatformId, type PlatformTaskState } from "~types/protocol"
 
 installErrorCapture("publish-center")
 
@@ -299,7 +299,7 @@ function App() {
     void chrome.storage.local.get(STORAGE_KEYS.publishPreferences).then(result => {
       const preferences = result[STORAGE_KEYS.publishPreferences] as PublishPreferences | undefined
       if (preferences) {
-        setSelected(preferences.selected.filter((id): id is ArticlePlatformId => ARTICLE_PLATFORM_IDS.includes(id as ArticlePlatformId)))
+        setSelected(preferences.selected.filter((id): id is ArticlePlatformId => LISTED_ARTICLE_PLATFORM_IDS.includes(id as ArticlePlatformId)))
         setKeepImages(preferences.keepImages)
         setXSkipExcessImages(preferences.xSkipExcessImages === true)
       }
@@ -501,7 +501,7 @@ function App() {
 
   useEffect(() => {
     if (!upgradePrompt || center?.access?.maxTargets !== null || !center.auth.user) return
-    if (mode === "article") setSelected(upgradePrompt.wanted.filter((id): id is ArticlePlatformId => ARTICLE_PLATFORM_IDS.includes(id as ArticlePlatformId)))
+    if (mode === "article") setSelected(upgradePrompt.wanted.filter((id): id is ArticlePlatformId => LISTED_ARTICLE_PLATFORM_IDS.includes(id as ArticlePlatformId)))
     setUpgradePrompt(null)
     setNotice({ tone: "info", text: "会员已生效，可同时同步多个平台" })
   }, [center?.access?.maxTargets, center?.auth.user, upgradePrompt])
@@ -526,7 +526,7 @@ function App() {
     setUpgradePrompt(current => current ? { ...current, checkoutOpened: true } : current)
   }
 
-  const loggedInPlatforms = ARTICLE_PLATFORM_IDS.filter(id => accounts?.[id]?.state === "logged_in")
+  const loggedInPlatforms = LISTED_ARTICLE_PLATFORM_IDS.filter(id => accounts?.[id]?.state === "logged_in")
   const allLoggedInSelected = loggedInPlatforms.length > 0 && loggedInPlatforms.every(id => selected.includes(id))
   const toggleAllLoggedIn = () => {
     if (allLoggedInSelected) {
@@ -540,7 +540,7 @@ function App() {
     setSelected(loggedInPlatforms)
   }
 
-  const visiblePlatforms = ARTICLE_PLATFORM_IDS.filter(id => {
+  const visiblePlatforms = LISTED_ARTICLE_PLATFORM_IDS.filter(id => {
     const keyword = query.trim().toLowerCase()
     return !keyword || PLATFORM_CONFIG[id].label.toLowerCase().includes(keyword) || PLATFORM_CONFIG[id].shortLabel.toLowerCase().includes(keyword)
   })

@@ -2,9 +2,15 @@ import { sha256 } from "~lib/crypto"
 import { platformDefinition } from "~platforms/catalog"
 import { buildXPostText, supportedXPostImages, xPostTextError, X_POST_IMAGE_LIMIT, X_POST_IMAGE_BYTES } from "~lib/x-post-content"
 import type { StoredAsset } from "~lib/draft-store"
-import { DYNAMIC_PLATFORM_IDS, MAX_ASSET_BYTES, MAX_TASK_BYTES, MAX_VIDEO_BYTES, TASK_TTL_MS, type DynamicPlatformId, type PublishAssetV1, type PublishTaskV1 } from "~types/protocol"
+import { DYNAMIC_PLATFORM_IDS, LISTED_DYNAMIC_PLATFORM_IDS, MAX_ASSET_BYTES, MAX_TASK_BYTES, MAX_VIDEO_BYTES, TASK_TTL_MS, type DynamicPlatformId, type PublishAssetV1, type PublishTaskV1 } from "~types/protocol"
 
-export { DYNAMIC_PLATFORM_IDS, type DynamicPlatformId } from "~types/protocol"
+export { DYNAMIC_PLATFORM_IDS, LISTED_DYNAMIC_PLATFORM_IDS, type DynamicPlatformId } from "~types/protocol"
+
+/** Drops picks of platforms that are no longer listed, so the selected count matches the checked cards. */
+export function withListedTargets(draft: DynamicDraft): DynamicDraft {
+  const selected = draft.selected.filter(id => LISTED_DYNAMIC_PLATFORM_IDS.includes(id))
+  return selected.length === draft.selected.length ? draft : { ...draft, selected }
+}
 export { getCurrentDynamicDraft, saveCurrentDynamicDraft } from "~lib/draft-store"
 
 export interface DynamicMedia extends PublishAssetV1 {
@@ -145,7 +151,7 @@ export function dynamicDraftFromTask(task: PublishTaskV1): DynamicDraft {
     const withoutImages = fallback.replace(/!\[[^\]]*\]\([^)]+\)/g, "").trim()
     return withoutImages || html.replace(/<img\b[^>]*>/gi, "").replace(/<\/(?:p|div|li|h[1-6])>/gi, "\n").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim()
   }
-  const selected = task.targets.filter((id): id is DynamicPlatformId => DYNAMIC_PLATFORM_IDS.includes(id as DynamicPlatformId))
+  const selected = task.targets.filter((id): id is DynamicPlatformId => LISTED_DYNAMIC_PLATFORM_IDS.includes(id as DynamicPlatformId))
   const variants: DynamicDraft["variants"] = {}
   for (const id of selected) {
     const payload = task.targetPayloads?.[id]

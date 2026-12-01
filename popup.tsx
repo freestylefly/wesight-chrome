@@ -8,7 +8,7 @@ import "./popup.css"
 import type { ExtensionRequest, ExtensionResponse, PopupState } from "~types/messages"
 import { isPermissionFailure, requestPlatformPermissions } from "~lib/optional-platforms"
 import { PLATFORM_CONFIG } from "~platforms/config"
-import { PLATFORM_IDS, type PlatformId, type PlatformTaskState } from "~types/protocol"
+import { LISTED_PLATFORM_IDS, PLATFORM_IDS, type PlatformId, type PlatformTaskState } from "~types/protocol"
 
 const STATUS_LABEL: Record<PlatformTaskState["status"], string> = {
   queued: "等待中",
@@ -121,7 +121,7 @@ function App() {
       <section className="account-card">
         <div className="section-title"><h2>平台登录状态</h2><button onClick={() => void refresh()} aria-label="刷新"><RefreshCw /></button></div>
         <div className="account-grid">
-          {PLATFORM_IDS.map(id => <div className="account-item" key={id}>
+          {LISTED_PLATFORM_IDS.map(id => <div className="account-item" key={id}>
             <span>{PLATFORM_CONFIG[id].shortLabel}</span>
             <small className={state.accounts[id].state}>{state.accounts[id].state === "logged_in" ? "已登录" : state.accounts[id].state === "login_required" ? "需登录" : state.accounts[id].state === "permission_missing" ? "未授权" : "未检测"}</small>
           </div>)}

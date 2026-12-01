@@ -47,7 +47,7 @@ export const POST_CN_PLATFORMS = [
     brand: { glyph: "雪", color: "#0b6cf2", caption: "标签会写成 #话题#" }
   },
   {
-    id: "douban-post", group: "post", label: "豆瓣广播", shortLabel: "豆瓣", editorUrl: "https://www.douban.com/",
+    id: "douban-post", hidden: true, group: "post", label: "豆瓣广播", shortLabel: "豆瓣", editorUrl: "https://www.douban.com/",
     titleLimit: 2000, accountKey: "douban", hosts: ["www.douban.com", "accounts.douban.com"],
     permission: "optional", stage: "beta", media: { images: 9, video: false },
     brand: { glyph: "豆", color: "#007722", caption: "话题需在豆瓣页面手动添加" }
@@ -59,14 +59,14 @@ export const POST_CN_PLATFORMS = [
     brand: { glyph: "星", color: "#16b998", caption: "发到当前打开的星球，标签需手动添加" }
   },
   {
-    id: "shipinhao-post", group: "post", label: "视频号图文", shortLabel: "视频号图文", editorUrl: "https://channels.weixin.qq.com/platform/post/finderNewLifeCreate",
+    id: "shipinhao-post", hidden: true, group: "post", label: "视频号图文", shortLabel: "视频号图文", editorUrl: "https://channels.weixin.qq.com/platform/post/finderNewLifeCreate",
     loginCheckUrl: "https://channels.weixin.qq.com/platform",
     titleLimit: 20, accountKey: "shipinhao", hosts: ["channels.weixin.qq.com"], paths: ["^/platform/post/finderNewLifeCreate(?:[/?]|$)"],
     permission: "optional", stage: "beta", media: { images: 9, video: false, requiresMedia: true }, textLimit: 1000,
     brand: { glyph: "视", color: "#fa9d3b", caption: "至少需要一张图片，标签会写成 #话题" }
   },
   {
-    id: "xiaoheihe-post", group: "post", label: "小黑盒图文", shortLabel: "小黑盒", editorUrl: "https://www.xiaoheihe.cn/creator/editor/draft/image_text",
+    id: "xiaoheihe-post", hidden: true, group: "post", label: "小黑盒图文", shortLabel: "小黑盒", editorUrl: "https://www.xiaoheihe.cn/creator/editor/draft/image_text",
     titleLimit: 30, accountKey: "xiaoheihe", hosts: ["www.xiaoheihe.cn"], paths: ["^/creator/editor/draft/image_text(?:[/?]|$)"],
     permission: "optional", stage: "beta", media: { images: 9, video: false },
     brand: { glyph: "黑", color: "#1a1d24", caption: "话题需在小黑盒页面手动添加" }

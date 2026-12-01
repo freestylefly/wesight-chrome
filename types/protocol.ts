@@ -1,4 +1,4 @@
-import { CATALOG_IDS, catalogIdsInGroup, findPlatformDefinition, type CatalogGroupId, type CatalogPlatformId } from "~platforms/catalog"
+import { CATALOG_IDS, catalogIdsInGroup, findPlatformDefinition, LISTED_IDS, listedIdsInGroup, type CatalogGroupId, type CatalogPlatformId } from "~platforms/catalog"
 
 export const PROTOCOL_VERSION = 1 as const
 export const TASK_TTL_MS = 10 * 60 * 1000
@@ -18,6 +18,10 @@ export const VIDEO_PLATFORM_IDS = catalogIdsInGroup("video")
 export type VideoPlatformId = CatalogGroupId<"video">
 export const PODCAST_PLATFORM_IDS = catalogIdsInGroup("podcast")
 export type PodcastPlatformId = CatalogGroupId<"podcast">
+// What users see and pick from. Hidden platforms still accept tasks so older plugin handoffs keep working.
+export const LISTED_PLATFORM_IDS = LISTED_IDS
+export const LISTED_ARTICLE_PLATFORM_IDS = listedIdsInGroup("article")
+export const LISTED_DYNAMIC_PLATFORM_IDS = listedIdsInGroup("post")
 
 /**
  * Whether a task carrying a video may target this platform. Post platforms keep

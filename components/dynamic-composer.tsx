@@ -16,6 +16,8 @@ import {
   saveCurrentDynamicDraft,
   getDynamicValidationErrors,
   DYNAMIC_PLATFORM_IDS,
+  LISTED_DYNAMIC_PLATFORM_IDS,
+  withListedTargets,
   type DynamicDraft,
   type DynamicMedia,
   type DynamicPlatformId
@@ -105,7 +107,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
     const current = await getCurrentDynamicDraft()
     if (!mounted.current || generation !== draftGeneration.current) return
     dirty.current = false
-    const next = current ?? createDynamicDraft()
+    const next = withListedTargets(current ?? createDynamicDraft())
     setDraft(next)
     setShowTitle(Boolean(next.title))
     setSaveState(current ? "saved" : "idle")
@@ -325,7 +327,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
     update({ selected: wanted })
   }
   const selectLoggedIn = () => {
-    const selected = DYNAMIC_PLATFORM_IDS.filter(id => accounts?.[id]?.state === "logged_in")
+    const selected = LISTED_DYNAMIC_PLATFORM_IDS.filter(id => accounts?.[id]?.state === "logged_in")
     if (!selected.length) return
     if (limit !== null && selected.length > limit) { onUpgrade(selected); return }
     update({ selected })
@@ -396,7 +398,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
           <div className="dc-editor-header-actions"><span className="dc-editor-hint">{draft.mode === "unified" ? "所有平台共用这份内容" : "各平台文案独立保存"}</span><button className={`dc-preview-toggle ${previewOpen ? "is-active" : ""}`} aria-expanded={previewOpen} onClick={() => setPreviewOpen(value => !value)}><Eye />{previewOpen ? "收起预览" : "效果预览"}</button></div>
         </div>
         {draft.mode === "per-platform" ? <div className="dc-platform-tabs" role="tablist" aria-label="切换平台文案">
-          {DYNAMIC_PLATFORM_IDS.map(id => <button key={id} className={platform === id ? "is-active" : ""} role="tab" aria-selected={platform === id} onClick={() => setPlatform(id)}><PlatformMark id={id} small />{BRAND[id].name}</button>)}
+          {LISTED_DYNAMIC_PLATFORM_IDS.map(id => <button key={id} className={platform === id ? "is-active" : ""} role="tab" aria-selected={platform === id} onClick={() => setPlatform(id)}><PlatformMark id={id} small />{BRAND[id].name}</button>)}
         </div> : null}
         <div className="dc-writing">
           {showTitle || content.title || platform === "xiaohongshu" ? <label className="dc-title"><input aria-label="动态标题" value={content.title} onChange={event => updateContent({ title: event.target.value })} placeholder={titleRequired ? "给这条笔记加一个标题" : "加一个标题（选填）"} /><small>{Array.from(content.title).length}{platform === "xiaohongshu" ? " / 20" : ""}</small></label> : <button className="dc-add-title" onClick={() => setShowTitle(true)}>＋ 添加标题</button>}
@@ -438,7 +440,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
 
       {previewOpen ? <aside className="dc-preview" aria-label="动态效果预览">
         <div className="dc-preview-heading"><strong>效果预览</strong><span>以平台实际效果为准</span></div>
-        <div className="dc-preview-platforms" role="tablist" aria-label="预览平台">{DYNAMIC_PLATFORM_IDS.map(id => <button key={id} role="tab" aria-selected={platform === id} className={platform === id ? "is-active" : ""} onClick={() => setPlatform(id)}><PlatformMark id={id} small />{BRAND[id].name}</button>)}</div>
+        <div className="dc-preview-platforms" role="tablist" aria-label="预览平台">{LISTED_DYNAMIC_PLATFORM_IDS.map(id => <button key={id} role="tab" aria-selected={platform === id} className={platform === id ? "is-active" : ""} onClick={() => setPlatform(id)}><PlatformMark id={id} small />{BRAND[id].name}</button>)}</div>
         <div className={`dc-preview-card is-${platform}`}>
           {previewItem ? <div className={`dc-preview-visual ${hasVideo ? "is-video" : ""}`} onClick={() => setPreviewMedia(previewItem)} role="button" tabIndex={0} onKeyDown={event => { if (event.key === "Enter") setPreviewMedia(previewItem) }} aria-label="预览动态素材">{hasVideo ? <><video src={assetUrls.get(previewItem.id)} muted preload="metadata" /><span className="dc-preview-play"><Play /></span><small>{durationText(previewItem.duration) || "视频"}</small></> : <><img src={assetUrls.get(previewItem.id)} alt="动态封面预览" />{media.length > 1 ? <span className="dc-preview-image-count">1 / {media.length}</span> : null}</>}</div> : <div className="dc-preview-placeholder"><span><ImagePlus /></span><small>你的内容，即将在这里呈现</small></div>}
           <div className="dc-preview-body"><div className="dc-preview-author">{currentAccount?.avatar ? <img src={currentAccount.avatar} alt="" referrerPolicy="no-referrer" /> : <span className="dc-preview-avatar">{(currentAccount?.name || auth?.user?.nickname || "我").slice(0, 1)}</span>}<strong>{currentAccount?.name || auth?.user?.nickname || "你的账号"}</strong><span>刚刚</span></div>{content.title ? <h3>{content.title}</h3> : null}<p className={!content.body ? "is-placeholder" : ""}>{content.body || "在左侧写下你的想法，预览会实时更新。"}</p>{content.tags.length ? <div className="dc-preview-tags">{content.tags.map(tag => <span key={tag}>#{tag}</span>)}</div> : null}</div>
@@ -449,7 +451,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
 
     <section className="dc-platform-section" aria-label="选择动态发布平台">
       <div className="dc-platform-heading"><div><h2>发布到哪里<span>已选 {selected.length} 个</span></h2><p>使用浏览器中已登录的账号，轻松同步。</p></div><div className="dc-platform-tools"><button onClick={() => void startNewContent()} disabled={importing || syncing} title="清空当前内容，开始写一条新动态"><RotateCcw />新内容</button><button onClick={onRefreshAccounts} disabled={checkingAccounts}><RefreshCw className={checkingAccounts ? "spin" : ""} />{checkingAccounts ? "检测中" : "检测登录"}</button><button onClick={selectLoggedIn}>全选已登录</button></div></div>
-      <div className="dc-platform-grid">{DYNAMIC_PLATFORM_IDS.map(id => {
+      <div className="dc-platform-grid">{LISTED_DYNAMIC_PLATFORM_IDS.map(id => {
         const account = accounts?.[id] ?? { state: "unknown" }
         const active = selected.includes(id)
         const state = matchingTask?.targets?.includes(id) ? matchingTask.platforms[id] : null

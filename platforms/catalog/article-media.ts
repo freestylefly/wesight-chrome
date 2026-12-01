@@ -39,7 +39,7 @@ export const ARTICLE_MEDIA_PLATFORMS = [
     brand: { glyph: "网", color: "#e60026" }
   },
   {
-    id: "sohu-article", group: "article", label: "搜狐号文章", shortLabel: "搜狐号",
+    id: "sohu-article", hidden: true, group: "article", label: "搜狐号文章", shortLabel: "搜狐号",
     editorUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle",
     titleLimit: 30, accountKey: "sohu", hosts: ["mp.sohu.com"], permission: "optional", stage: "beta",
     brand: { glyph: "搜", color: "#f0a30a" }
@@ -84,14 +84,14 @@ export const ARTICLE_MEDIA_PLATFORMS = [
     brand: { glyph: "财", color: "#e63a2e" }
   },
   {
-    id: "tonghuashun-article", group: "article", label: "同花顺号文章", shortLabel: "同花顺",
+    id: "tonghuashun-article", hidden: true, group: "article", label: "同花顺号文章", shortLabel: "同花顺",
     loginCheckUrl: "https://mp.10jqka.com.cn/creation-editor/editor/",
     editorUrl: "https://mp.10jqka.com.cn/creation-editor/editor/",
     titleLimit: 30, accountKey: "tonghuashun", hosts: ["mp.10jqka.com.cn", "upass.10jqka.com.cn"], permission: "optional", stage: "beta",
     brand: { glyph: "同", color: "#d82b2b" }
   },
   {
-    id: "yidian-article", group: "article", label: "一点资讯文章", shortLabel: "一点号",
+    id: "yidian-article", hidden: true, group: "article", label: "一点资讯文章", shortLabel: "一点号",
     editorUrl: "https://mp.yidianzixun.com/#/Writing/articleEditor",
     titleLimit: 30, accountKey: "yidian", hosts: ["mp.yidianzixun.com"], permission: "optional", stage: "beta",
     brand: { glyph: "一", color: "#fd4a4b" }
@@ -109,7 +109,7 @@ export const ARTICLE_MEDIA_PLATFORMS = [
     brand: { glyph: "顶", color: "#1677ff" }
   },
   {
-    id: "kuaichuan-article", group: "article", label: "360 快传号文章", shortLabel: "快传号",
+    id: "kuaichuan-article", hidden: true, group: "article", label: "360 快传号文章", shortLabel: "快传号",
     editorUrl: "https://kuaichuan.360kuai.com/#/console/publish/article",
     titleLimit: 30, accountKey: "kuaichuan", hosts: ["kuaichuan.360kuai.com"], permission: "optional", stage: "beta",
     brand: { glyph: "快", color: "#19b955" }
