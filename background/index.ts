@@ -38,6 +38,7 @@ import { assertPlatformPermission, ensurePlatformContentScript, isPermissionFail
 import { taskForPlatform } from "~lib/platform-task"
 import { PlatformLoginMonitor } from "~lib/platform-login"
 import { sendTabMessageWithRetry } from "~lib/tab-message"
+import { FILL_IDLE_TIMEOUT_MS, FillWatchdog } from "~lib/fill-watchdog"
 import { claimNextQueuedPlatforms, DEFAULT_TASK_CONCURRENCY, isSettledPlatformStatus } from "~lib/task-queue"
 import { createTaskTabs, restoreTaskTabs } from "~lib/task-tabs"
 import {
@@ -279,6 +280,24 @@ async function clearPlatformTab(taskId: string, platformId: PlatformId): Promise
   })
 }
 
+const fillWatchdog = new FillWatchdog((taskId, platformId, tabId) => {
+  void failIdleFill(taskId, platformId, tabId).catch(() => undefined)
+})
+
+/** A fill that went quiet gives its tab slot back so queued platforms can open. */
+async function failIdleFill(taskId: string, platformId: PlatformId, tabId: number): Promise<void> {
+  const state = (await getTaskSummary(taskId))?.platforms[platformId]
+  if (state?.status !== "filling" || state.tabId !== tabId) return
+  const runtime = await ensureRuntime(taskId).catch(() => null)
+  if (!runtime) return
+  const minutes = Math.round(FILL_IDLE_TIMEOUT_MS / 60_000)
+  await writeLog("warn", platformId, `填充超过 ${minutes} 分钟没有进展，已停止等待`)
+  await reportStatus(runtime, platformId, "failed", {
+    tabId,
+    message: `填充超过 ${minutes} 分钟没有进展，已停止等待，让其他平台继续；请检查这个页面后重试`
+  })
+}
+
 function clearOpeningWatch(taskId: string, platformId: PlatformId): void {
   const key = `${taskId}:${platformId}`
   const timers = openingWatchers.get(key)
@@ -342,6 +361,7 @@ async function reportStatus(
   options: { pumpQueue?: boolean } = {}
 ): Promise<void> {
   if (status !== "opening") clearOpeningWatch(runtime.task.taskId, platformId)
+  if (status !== "filling") fillWatchdog.clear(runtime.task.taskId, platformId)
   await setPlatformStatus(runtime.task.taskId, platformId, status, values)
   traceStatus(runtime.task, platformId, status, values)
   const event: PlatformTaskEventV1 = {
@@ -385,6 +405,7 @@ async function sendPrepare(tabId: number, runtime: RuntimeTask, platformId: Plat
       return
     }
     await reportStatus(runtime, platformId, "filling", { tabId, message: "正在准备同步内容" })
+    fillWatchdog.arm(runtime.task.taskId, platformId, tabId)
     const request: ContentRequest = { type: "PREPARE_DRAFT", platformId, task: taskForPlatform(runtime.task, platformId) }
     try {
       await sendTabMessageWithRetry(() => chrome.tabs.sendMessage(tabId, request), {
@@ -1372,6 +1393,8 @@ self.addEventListener("unhandledrejection", event => {
 })
 
 chrome.runtime.onMessage.addListener((message: ExtensionRequest, sender, sendResponse) => {
+  // Any message from a page that is filling counts as progress.
+  if (sender.tab?.id !== undefined) fillWatchdog.touch(sender.tab.id)
   void handleMessage(message, sender)
     .then(value => sendResponse({ ok: true, value } satisfies ExtensionResponse))
     .catch(async (error: unknown) => {
@@ -1384,6 +1407,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionRequest, sender, sendRes
 
 chrome.tabs.onRemoved.addListener(tabId => {
   pendingTabs.delete(tabId)
+  fillWatchdog.clearTab(tabId)
   void platformLoginMonitor.tabClosed(tabId).catch(() => undefined)
   void (async () => {
     const summary = await getTaskSummary()
