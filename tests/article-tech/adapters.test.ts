@@ -182,6 +182,7 @@ describe("批 1a 技术社区文章 adapters", () => {
     controller = new AbortController()
     vi.stubGlobal("DataTransfer", TestDataTransfer)
     vi.stubGlobal("ClipboardEvent", TestClipboardEvent)
+    setArticleTechTimings({ image: 150, settle: 20 })
   })
 
   afterEach(() => {
@@ -291,6 +292,65 @@ describe("批 1a 技术社区文章 adapters", () => {
     expect(oschinaEditorRoute()).toBe("https://my.oschina.net/u/987654/blog/ai-write")
     document.body.innerHTML = ""
     expect(oschinaEditorRoute()).toBeNull()
+  })
+
+  test("OSChina clicks top-right avatar to reveal /u/<uid>/blog/ai-write and navigates via editorPending", async () => {
+    history.replaceState(null, "", "/")
+    document.body.innerHTML = "<a class='avatar'><div class='avatar-text'>向</div></a>"
+    document.querySelector("a.avatar")!.addEventListener("click", () => {
+      const link = document.createElement("a")
+      link.href = "https://my.oschina.net/u/987654/blog/ai-write"
+      link.textContent = "发布博客/智写"
+      document.body.appendChild(link)
+    })
+
+    const result = await ARTICLE_TECH_ADAPTERS["oschina-article"].prepareDraft({
+      task: makeTask("oschina-article"),
+      getAssetData: async () => "data:image/png;base64,AQID"
+    })
+    expect(result).toEqual({
+      draftUrl: "https://my.oschina.net/u/987654/blog/ai-write",
+      warnings: [],
+      editorPending: true
+    })
+  })
+
+  test("OSChina ai-write page uploads images via hidden aie-image input and fills AiEditor body", async () => {
+    history.replaceState(null, "", "/u/987654/blog/ai-write")
+    document.body.innerHTML = `
+      <input class="title-input" placeholder="请输入文章标题">
+      <aie-image><input type="file" accept="image/*" multiple style="display:none"></aie-image>
+      <div class="tiptap ProseMirror aie-content" contenteditable="true"></div>`
+    const input = document.querySelector<HTMLInputElement>("aie-image input[type='file']")!
+    Object.defineProperty(input, "files", { configurable: true, writable: true, value: null })
+    const editor = document.querySelector<HTMLElement>(".aie-content")!
+    let selectedAll = false
+    editor.addEventListener("keydown", event => {
+      const keyEvent = event as KeyboardEvent
+      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) selectedAll = true
+      else if (keyEvent.key === "Backspace" && selectedAll) {
+        editor.innerHTML = ""
+        selectedAll = false
+      }
+    })
+    input.addEventListener("change", () => {
+      const img = document.createElement("img")
+      img.src = "https://oscimg.oschina.net/oscnet/up-1.png"
+      editor.appendChild(img)
+    })
+
+    const complete = vi.fn()
+    const result = await ARTICLE_TECH_ADAPTERS["oschina-article"].prepareDraft({
+      task: makeTask("oschina-article"),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    })
+
+    expect(document.querySelector<HTMLInputElement>("input.title-input")!.value).toBe(TITLE)
+    expect(complete).toHaveBeenCalledOnce()
+    expect(editor.innerHTML).toContain("https://oscimg.oschina.net/oscnet/up-1.png")
+    expect(editor.querySelectorAll("img")).toHaveLength(1)
+    expect(result.warnings.some(w => w.includes("未自动上传"))).toBe(false)
   })
 
   test("new-draft lookup never returns a final publish control", () => {

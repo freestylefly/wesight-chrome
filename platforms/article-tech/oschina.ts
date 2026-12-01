@@ -11,19 +11,57 @@ export function oschinaEditorRoute(): string | null {
   return uid ? `https://my.oschina.net/u/${uid}/blog/ai-write` : null
 }
 
-/** OSChina 博客: Markdown or rich-text editor, reached through the user's space. */
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => window.setTimeout(resolve, ms))
+}
+
+/**
+ * my.oschina.net / www.oschina.net does not mount /u/<uid> links until the
+ * top-right avatar menu (`a.avatar`) is opened. Click it if needed and wait
+ * briefly for the write-blog link to appear.
+ */
+export async function resolveOschinaEditorRoute(timeoutMs = 5_000): Promise<string | null> {
+  const immediate = oschinaEditorRoute()
+  if (immediate) return immediate
+
+  const deadline = Date.now() + timeoutMs
+  let avatarClicked = false
+  while (Date.now() < deadline) {
+    const found = oschinaEditorRoute()
+    if (found) return found
+    if (!avatarClicked) {
+      const avatar = document.querySelector<HTMLElement>("a.avatar, .avatar-text")
+      if (avatar) {
+        const clickable = avatar.closest<HTMLElement>("a.avatar") ?? avatar
+        clickable.click()
+        avatarClicked = true
+      }
+    }
+    await sleep(200)
+  }
+  return oschinaEditorRoute()
+}
+
+/** OSChina 博客: AiEditor (Tiptap/ProseMirror), Markdown or rich-text editor, reached through the user's space. */
 export const oschinaArticleAdapter = createTechArticleAdapter({
   id: "oschina-article",
   siteName: "OSChina",
-  titleSelectors: ["input[placeholder*='标题']", "textarea[placeholder*='标题']", "input[name='title']"],
+  titleSelectors: ["input.title-input", "input[placeholder*='标题']", "textarea[placeholder*='标题']", "input[name='title']"],
   editors: [
+    { selector: "div.tiptap.ProseMirror.aie-content[contenteditable='true']", mode: "rich" },
     { selector: ".CodeMirror", mode: "markdown" },
     { selector: ".cm-content", mode: "markdown" },
     { selector: "textarea[placeholder*='Markdown' i], textarea[placeholder*='正文'], textarea[placeholder*='内容']", mode: "markdown" },
     { selector: "iframe.cke_wysiwyg_frame, iframe[id$='_ifr']", mode: "rich", frame: true },
     { selector: ".ProseMirror[contenteditable='true'], .ck-editor__editable[contenteditable='true'], [contenteditable='true'][role='textbox']", mode: "rich" }
   ],
+  imageInputs: [
+    "aie-image input[type='file'][accept*='image']",
+    "aie-image input[type='file']",
+    ".aie-header input[type='file'][accept*='image']"
+  ],
+  pasteImages: true,
   loginUrlPattern: /\/home\/login(?:[/?#]|$)/,
-  editorRoute: oschinaEditorRoute,
+  editorRoute: () => resolveOschinaEditorRoute(),
   settingsHint: "分类、标签与原创声明请在 OSChina 发布设置中确认"
 })

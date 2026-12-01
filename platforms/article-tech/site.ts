@@ -51,7 +51,7 @@ export interface TechArticleSite {
   /** Text of first-time welcome/guide modal buttons to dismiss before locating the editor. */
   dismissModalTexts?: readonly string[]
   /** For sites whose editor URL needs the user id: the editor URL derived from the current page. */
-  editorRoute?: () => string | null
+  editorRoute?: () => string | null | Promise<string | null>
   /** Shown after filling, e.g. which publish settings still need the user. */
   settingsHint: string
 }
@@ -281,7 +281,7 @@ function assertNotBlocked(site: TechArticleSite): void {
   if (blocked) throw new Error(blocked.message)
 }
 
-async function openEditorPage(site: TechArticleSite, label: string): Promise<void> {
+async function openEditorPage(site: TechArticleSite, label: string): Promise<PrepareDraftResult | null> {
   assertNotBlocked(site)
   if (site.dismissModalTexts?.length) {
     const dismiss = findActionByText(site.dismissModalTexts)
@@ -290,32 +290,32 @@ async function openEditorPage(site: TechArticleSite, label: string): Promise<voi
       await new Promise(resolve => window.setTimeout(resolve, 400))
     }
   }
-  if (findEditor(site.editors)) return
+  if (findEditor(site.editors)) return null
   if (site.editorRoute) {
-    const target = site.editorRoute()
+    const target = await site.editorRoute()
     if (!target) throw new Error(`未找到${site.siteName}写文章入口，请先登录并手动打开写文章页面，然后点重试`)
     if (target !== location.href) {
-      window.setTimeout(() => location.assign(target), 0)
-      throw new Error(`已为你打开${site.siteName}写文章页面，请等页面加载完成后点重试`)
+      return { draftUrl: target, warnings: [], editorPending: true }
     }
-    return
+    return null
   }
-  if (!site.newDraftTexts?.length) return
-  if (await waitForAny(site.titleSelectors as string[], QUICK_WAIT_MS)) return
+  if (!site.newDraftTexts?.length) return null
+  if (await waitForAny(site.titleSelectors as string[], QUICK_WAIT_MS)) return null
   const control = findActionByText(site.newDraftTexts, site.newDraftSelectors)
   if (!control) throw new PlatformPageChangedError(label, "“写文章”入口")
   if (control instanceof HTMLAnchorElement && control.target === "_blank" && control.href) {
-    window.setTimeout(() => location.assign(control.href), 0)
-    throw new Error(`已为你打开${site.siteName}写文章页面，请等页面加载完成后点重试`)
+    return { draftUrl: control.href, warnings: [], editorPending: true }
   }
   control.click()
+  return null
 }
 
 export function createTechArticleAdapter(site: TechArticleSite): PlatformAdapter {
   const config = PLATFORM_CONFIG[site.id]
 
   async function prepare(context: PrepareDraftContext): Promise<PrepareDraftResult> {
-    await openEditorPage(site, config.label)
+    const early = await openEditorPage(site, config.label)
+    if (early) return early
     const title = await waitForAny<HTMLElement>(site.titleSelectors as string[], TITLE_WAIT_MS)
     // The entry control may have navigated to a page this account cannot write on.
     assertNotBlocked(site)
