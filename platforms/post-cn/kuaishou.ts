@@ -1,6 +1,6 @@
 import { createPostCnAdapter, IMAGE_INPUTS } from "~platforms/post-cn/common"
 
-/** kuaishou-post. Selectors are unverified until checked on the live page; see the batch hand-over note. */
+/** kuaishou-post. Verified against cp.kuaishou.com/article/publish/video?tabType=2. */
 export const kuaishouPostAdapter = createPostCnAdapter({
   id: "kuaishou-post",
   name: "快手图文",
@@ -8,11 +8,17 @@ export const kuaishouPostAdapter = createPostCnAdapter({
   modeLabels: ["上传图文", "发布图文"],
   imagesFirst: true,
   requiresImages: true,
-  imageInput: IMAGE_INPUTS,
+  imageInput: [
+    "input[type='file'][accept*='image']",
+    ...IMAGE_INPUTS
+  ],
   editor: [
     "#work-description-edit",
     "[contenteditable='true'][placeholder*='描述']",
     "[contenteditable='true'][data-placeholder*='描述']",
+    "[contenteditable='true'][placeholder*='作品']",
+    "[contenteditable='true'][data-placeholder*='作品']",
+    "[contenteditable='true'][role='textbox']",
     "textarea[placeholder*='描述']"
   ],
   topics: "hash",

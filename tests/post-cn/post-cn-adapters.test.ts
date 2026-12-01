@@ -452,4 +452,49 @@ describe("国内动态 shared behaviour", () => {
     expect(complete).toHaveBeenCalledTimes(2)
     expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI#世界模型`)
   })
+
+  test("kuaishou-post skips video input, selects hidden image input on tabType=2, and tracks new previews across view transition", async () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="ant-tabs-tab ant-tabs-tab-active"><div role="tab" class="ant-tabs-tab-btn">上传图文</div></div>
+        <section class="upload-view">
+          <img src="https://cdn.test/upload-banner-1.png">
+          <img src="https://cdn.test/upload-banner-2.png">
+          <input type="file" accept="video/*,.mp4" style="display: none">
+          <div>拖拽图片到此或点击上传上传图片<input type="file" accept="image/png, image/jpg, image/jpeg, image/webp" multiple style="display: none"></div>
+        </section>
+      </main>
+    `
+    const inputs = document.querySelectorAll<HTMLInputElement>("input[type='file']")
+    const videoInput = inputs[0]!
+    const imageInput = inputs[1]!
+    const videoSpy = vi.fn()
+    videoInput.addEventListener("change", videoSpy)
+    Object.defineProperty(imageInput, "files", { configurable: true, writable: true, value: null })
+    imageInput.addEventListener("change", () => {
+      const files = Array.from(imageInput.files ?? [])
+      // Simulate SPA replacing upload view (unmounting 2 banner images) with editor view + 3 thumbnails.
+      document.querySelector(".upload-view")?.remove()
+      const editorView = document.createElement("section")
+      editorView.innerHTML = `<div class="previews"></div><div id="work-description-edit" contenteditable="true" data-testid="editor"></div>`
+      const previews = editorView.querySelector(".previews")!
+      for (const file of files) {
+        const img = document.createElement("img")
+        img.src = `blob:https://cp.kuaishou.com/${file.name}`
+        previews.appendChild(img)
+      }
+      document.querySelector("main")!.appendChild(editorView)
+    })
+
+    const complete = vi.fn()
+    const result = await POST_CN_ADAPTERS["kuaishou-post"].prepareDraft({
+      task: task("kuaishou-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(videoSpy).not.toHaveBeenCalled()
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI#世界模型`)
+    expect(result.warnings.some(w => /未能确认/.test(w))).toBe(false)
+  })
 })

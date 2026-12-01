@@ -24,6 +24,10 @@ export interface PostCnSpec {
   /** Title field selectors. Omitted when the composer has no title. */
   title?: string[]
   titleLimit?: number
+  /** Optional dismiss button selectors for onboarding/guide modals that block the composer. */
+  dismissSelectors?: string[]
+  /** Optional CSS selectors clicked to expand a collapsed composer. */
+  composerTriggers?: string[]
   /** Visible texts of buttons that open a collapsed composer. */
   composerLabels?: string[]
   /** Visible texts of the tab that switches the page to image-text mode. */
@@ -265,11 +269,33 @@ export function uploadRoot(control: Element, editor: Element | null): ParentNode
   return control.closest("form, [role='dialog']") ?? parentOrHost(control) ?? document
 }
 
-export function previewCount(root: ParentNode): number {
+interface ImageSnapshot {
+  count: number
+  srcs: Set<string>
+}
+
+function visibleImages(root: ParentNode): HTMLImageElement[] {
   const scope = root instanceof Node && !root.isConnected ? document : root
   return Array.from(scope.querySelectorAll<HTMLImageElement>("img"))
     .filter(image => visible(image) && Boolean(image.getAttribute("src")))
-    .length
+}
+
+function snapshotImages(root: ParentNode): ImageSnapshot {
+  const images = visibleImages(root)
+  return {
+    count: images.length,
+    srcs: new Set(images.map(image => image.getAttribute("src") ?? ""))
+  }
+}
+
+function addedPreviewCount(root: ParentNode, baseline: ImageSnapshot): number {
+  const images = visibleImages(root)
+  const byNewSrc = images.filter(image => !baseline.srcs.has(image.getAttribute("src") ?? "")).length
+  return Math.max(byNewSrc, images.length - baseline.count)
+}
+
+export function previewCount(root: ParentNode): number {
+  return visibleImages(root).length
 }
 
 function failureText(root: ParentNode): string | null {
@@ -364,7 +390,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     if (firstVisible(spec.editor) || (spec.imagesFirst && hasVisibleImageUpload())) return
     const tab = await waitForVisibleAction(spec.modeLabels, 6_000)
     if (!tab) throw new PlatformPageChangedError(spec.name, `“${spec.modeLabels[0]}”入口`)
-    if (tab.getAttribute("aria-selected") !== "true") tab.click()
+    if (tab.getAttribute("aria-selected") !== "true" && !tab.closest(".ant-tabs-tab-active")) tab.click()
     await delay(400)
   }
 
@@ -380,13 +406,23 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
   function findBestImageInput(selectors: readonly string[]): HTMLInputElement | null {
     let fallback: HTMLInputElement | null = null
     for (const selector of selectors) {
+      const scoped = !IMAGE_INPUTS.includes(selector) && selector.includes(" ")
+      let scopedFallback: HTMLInputElement | null = null
       for (const input of queryAll<HTMLInputElement>(selector)) {
         if (input.disabled) continue
         if (input.parentElement && visible(input.parentElement)) {
           noteSelector(selector)
           return input
         }
+        if (scoped) {
+          const dialog = input.closest("[role='dialog'], dialog")
+          if (!dialog || visible(dialog)) scopedFallback ??= input
+        }
         if (!fallback) fallback = input
+      }
+      if (scopedFallback) {
+        noteSelector(selector)
+        return scopedFallback
       }
     }
     return fallback
@@ -401,9 +437,36 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     }
   }
 
+  async function dismissBlockingModals(): Promise<void> {
+    if (!spec.dismissSelectors?.length) return
+    const button = firstVisible<HTMLElement>(spec.dismissSelectors)
+    if (button && !isFinalAction(button)) {
+      button.click()
+      await delay(250)
+    }
+  }
+
   async function waitForEditor(): Promise<TextControl | null> {
+    await dismissBlockingModals()
+    if (spec.composerTriggers?.length) {
+      const trigger = firstVisible<HTMLElement>(spec.composerTriggers)
+      if (trigger && !isFinalAction(trigger)) {
+        trigger.click()
+        await delay(250)
+      }
+    }
     let editor = await waitForVisible<TextControl>(spec.editor, spec.composerLabels?.length ? 1_500 : 12_000)
-    if (editor || !spec.composerLabels?.length) return editor
+    if (editor) return editor
+    await dismissBlockingModals()
+    if (spec.composerTriggers?.length) {
+      const trigger = await waitForVisible<HTMLElement>(spec.composerTriggers, 3_000)
+      if (trigger && !isFinalAction(trigger)) {
+        trigger.click()
+        editor = await waitForVisible<TextControl>(spec.editor, 6_000)
+        if (editor) return editor
+      }
+    }
+    if (!spec.composerLabels?.length) return null
     // The opener lives on the page; a matching control inside an open composer
     // (dialog or form) may be that composer's own submit button.
     const opener = await waitForVisibleAction(spec.composerLabels, 5_000)
@@ -421,7 +484,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
   ): Promise<boolean> {
     if (typeof DataTransfer === "undefined") return false
     const root: ParentNode = editor ? uploadRoot(targetElement, editor) : document
-    const baseline = previewCount(root)
+    const baseline = snapshotImages(root)
     const files = await Promise.all(images.map(asset => postAssetFile(context, asset)))
     const dispatchDrop = (element: HTMLElement, batch: File[]) => {
       const transfer = new DataTransfer()
@@ -442,7 +505,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
           context.uploadProgress?.fail(images[Math.min(reported, images.length - 1)]!)
           throw new Error(`${spec.name}图片上传失败：${failure}`)
         }
-        const completed = Math.min(target, previewCount(root) - baseline)
+        const completed = Math.min(target, addedPreviewCount(root, baseline))
         if (completed > reported) {
           while (reported < completed) context.uploadProgress?.complete(images[reported++]!)
           lastAdvance = Date.now()
@@ -485,7 +548,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     warnings: string[]
   ): Promise<boolean> {
     if (typeof ClipboardEvent === "undefined" || typeof DataTransfer === "undefined") return false
-    const baseline = previewCount(document)
+    const baseline = snapshotImages(document)
     let reported = 0
     for (const asset of images) {
       checkCancelled()
@@ -503,7 +566,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
           context.uploadProgress?.fail(images[Math.min(reported, images.length - 1)]!)
           throw new Error(`${spec.name}图片上传失败：${failure}`)
         }
-        const completed = Math.min(target, previewCount(document) - baseline)
+        const completed = Math.min(target, addedPreviewCount(document, baseline))
         while (reported < completed) context.uploadProgress?.complete(images[reported++]!)
         if (reported >= target) break
         await delay(200)
@@ -566,7 +629,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
       throw new PlatformPageChangedError(spec.name, "图片上传控件")
     }
     const root: ParentNode = editor ? uploadRoot(input, editor) : document
-    const baseline = previewCount(root)
+    const baseline = snapshotImages(root)
     // A multi-select input takes every image in order; otherwise feed them one by one.
     const batches = input.multiple ? [images] : images.map(asset => [asset])
     let reported = 0
@@ -586,7 +649,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
           context.uploadProgress?.fail(images[reported]!)
           throw new Error(`${spec.name}图片上传失败：${failure}`)
         }
-        const completed = Math.min(target, previewCount(root) - baseline)
+        const completed = Math.min(target, addedPreviewCount(root, baseline))
         while (reported < completed) context.uploadProgress?.complete(images[reported++]!)
         if (reported >= target) break
         if (Date.now() >= deadline) {
