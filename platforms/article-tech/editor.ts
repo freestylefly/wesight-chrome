@@ -1,4 +1,5 @@
-import { fillEditable, fillTextControl } from "~platforms/dom"
+import { platformPlainText, sanitizePlatformHtml } from "~lib/content"
+import { fillTextControl } from "~platforms/dom"
 import { noteSelector } from "~lib/page-trace"
 
 /**
@@ -231,16 +232,46 @@ export function fillMarkdownEditor(editor: FoundEditor, markdown: string): boole
   return shows(display, markdown)
 }
 
-/** Fills a rich-text editor with sanitized HTML, falling back to plain text. */
-export function fillRichEditor(editor: FoundEditor, html: string, text: string): boolean {
+/** Fills a rich-text editor with sanitized HTML, waiting briefly for async paste handlers before DOM fallback. */
+export async function fillRichEditor(editor: FoundEditor, html: string, text: string, pasteSettleMs = 1_500): Promise<boolean> {
   const { element, display } = editor
   if (editor.kind === "textarea") {
     fillTextControl(element as HTMLTextAreaElement, html)
     return true
   }
+  const safeHtml = sanitizePlatformHtml(html)
+  const plain = platformPlainText(safeHtml) || text
+  const probe = Array.from(normalized(plain)).slice(0, 12).join("")
+  const expectedImages = (safeHtml.match(/<img\b/gi) ?? []).length
+  const filled = () => probe
+    ? normalized(display.textContent ?? "").includes(probe)
+    : expectedImages > 0 && display.querySelectorAll("img").length >= expectedImages
+
   element.focus()
-  execCommand(element, "selectAll")
-  fillEditable(element, html, text)
+  if (element.ownerDocument === document) {
+    execCommand(element, "selectAll")
+    const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
+    const ClipboardConstructor = view?.ClipboardEvent ?? globalThis.ClipboardEvent
+    const TransferConstructor = view?.DataTransfer ?? globalThis.DataTransfer
+    if (typeof ClipboardConstructor !== "undefined" && typeof TransferConstructor !== "undefined") {
+      const clipboardData = new TransferConstructor()
+      clipboardData.setData("text/html", safeHtml)
+      clipboardData.setData("text/plain", plain)
+      const event = new ClipboardConstructor("paste", { bubbles: true, cancelable: true, clipboardData })
+      const notPrevented = element.dispatchEvent(event)
+      const prevented = !notPrevented || event.defaultPrevented
+      const waitMs = prevented ? pasteSettleMs : Math.min(200, Math.round(pasteSettleMs / 8))
+      const deadline = Date.now() + waitMs
+      while (!filled() && Date.now() < deadline) {
+        await new Promise(resolve => window.setTimeout(resolve, 50))
+      }
+    }
+  }
+  if (!filled()) element.innerHTML = safeHtml
+  const EventConstructor = element.ownerDocument.defaultView?.Event ?? Event
+  element.dispatchEvent(new EventConstructor("input", { bubbles: true }))
+  element.dispatchEvent(new EventConstructor("change", { bubbles: true }))
+  element.dispatchEvent(new EventConstructor("blur", { bubbles: true }))
   return Boolean(normalized(display.textContent ?? ""))
 }
 

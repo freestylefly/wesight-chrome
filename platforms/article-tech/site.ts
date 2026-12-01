@@ -192,8 +192,9 @@ async function waitForNewEditorImage(editor: FoundEditor, previous: ReadonlySet<
 function dispatchImagePaste(element: HTMLElement, file: File): boolean {
   const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
   const ClipboardConstructor = view?.ClipboardEvent ?? globalThis.ClipboardEvent
-  if (typeof ClipboardConstructor === "undefined" || typeof DataTransfer === "undefined") return false
-  const transfer = new DataTransfer()
+  const TransferConstructor = view?.DataTransfer ?? globalThis.DataTransfer
+  if (typeof ClipboardConstructor === "undefined" || typeof TransferConstructor === "undefined") return false
+  const transfer = new TransferConstructor()
   transfer.items.add(file)
   element.dispatchEvent(new ClipboardConstructor("paste", { bubbles: true, cancelable: true, clipboardData: transfer }))
   return true
@@ -367,7 +368,7 @@ export function createTechArticleAdapter(site: TechArticleSite): PlatformAdapter
     fillTitleControl(title, article.title)
     const filled = editor.mode === "markdown"
       ? fillMarkdownEditor(editor, body.markdown)
-      : fillRichEditor(editor, body.html, body.markdown)
+      : await fillRichEditor(editor, body.html, body.markdown, Math.max(settleMs * 25, settleMs))
     if (!filled) warnings.push(`${site.siteName}正文可能没有完整填入，请检查编辑器内容，必要时手动粘贴`)
 
     const { tags, coverAssetId } = context.task.article
