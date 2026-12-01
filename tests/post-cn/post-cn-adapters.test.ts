@@ -6,7 +6,7 @@ import { POST_CN_ADAPTERS } from "~platforms/adapters/post-cn"
 import { platformDefinition } from "~platforms/catalog"
 import { POST_CN_PLATFORMS } from "~platforms/catalog/post-cn"
 import { platformFromUrl } from "~platforms/config"
-import { createPostCnAdapter, fillControl, findAction, hasVisibleLoginModal, isFinalAction, postBody, topicText } from "~platforms/post-cn/common"
+import { createPostCnAdapter, fillControl, fillControlAsync, findAction, hasVisibleLoginModal, isFinalAction, postBody, topicText } from "~platforms/post-cn/common"
 import type { PublishTaskV1 } from "~types/protocol"
 
 type PostCnAdapter = ReturnType<typeof createPostCnAdapter>
@@ -695,5 +695,75 @@ describe("国内动态 shared behaviour", () => {
     expect(dropped).toEqual(["image-1.png", "image-2.png", "image-3.png"])
     expect(complete).toHaveBeenCalledTimes(3)
     expect(result.warnings.some(w => /未找到|未能确认/.test(w))).toBe(false)
+  })
+
+  test("fillControlAsync clears Slate/Vue-style contenteditable via cut/beforeinput and waits for async defaultPrevented paste without duplicating", async () => {
+    document.body.innerHTML = `<div contenteditable="true"><p>上次自动恢复的草稿</p></div>`
+    const editor = document.querySelector<HTMLElement>("[contenteditable='true']")!
+    let sawSelectionChange = false
+    document.addEventListener("selectionchange", () => { sawSelectionChange = true })
+    editor.addEventListener("cut", event => {
+      event.preventDefault()
+      editor.innerHTML = ""
+    })
+    editor.addEventListener("paste", event => {
+      event.preventDefault()
+      const plain = (event as unknown as TestClipboardEvent).clipboardData?.getData("text/plain") ?? ""
+      window.setTimeout(() => {
+        editor.textContent = (editor.textContent ?? "") + plain
+      }, 100)
+    })
+
+    await fillControlAsync(editor, "这是全新的单份正文内容")
+    expect(sawSelectionChange).toBe(true)
+    expect(text(editor)).toBe("这是全新的单份正文内容")
+  })
+
+  test("switchMode waits for slow SPA mount and skips tab click once hidden image input mounts", async () => {
+    document.body.innerHTML = `<main></main>`
+    window.setTimeout(() => {
+      const main = document.querySelector("main")!
+      main.innerHTML = `
+        <section class="upload-view">
+          <div>拖拽图片到此<input type="file" accept="image/png, image/jpeg" multiple style="display: none"></div>
+        </section>
+      `
+      const input = main.querySelector<HTMLInputElement>("input[type='file']")!
+      Object.defineProperty(input, "files", { configurable: true, writable: true, value: null })
+      input.addEventListener("change", () => {
+        const files = Array.from(input.files ?? [])
+        main.innerHTML = `<div class="previews"></div><div id="work-description-edit" contenteditable="true" data-testid="editor"></div>`
+        const previews = main.querySelector(".previews")!
+        for (const file of files) {
+          const img = document.createElement("img")
+          img.src = `blob:https://cp.kuaishou.com/${file.name}`
+          previews.appendChild(img)
+        }
+      })
+    }, 350)
+
+    const complete = vi.fn()
+    await POST_CN_ADAPTERS["kuaishou-post"].prepareDraft({
+      task: task("kuaishou-post", 2),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI#世界模型`)
+  })
+
+  test("xiaoheihe-post catches async classless login modal appearing after editor mounts before filling", async () => {
+    load("xiaoheihe")
+    window.setTimeout(() => {
+      const wrapper = document.createElement("div")
+      wrapper.innerHTML = `<div class="hb-box"><h3>登录 / 注册</h3><span>验证码登录</span><span>密码登录</span><span>扫码快捷登录</span></div>`
+      document.body.appendChild(wrapper)
+    }, 350)
+
+    await expect(POST_CN_ADAPTERS["xiaoheihe-post"].prepareDraft({
+      task: task("xiaoheihe-post", 0),
+      getAssetData: async () => ""
+    })).rejects.toThrow(/请先登录/)
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe("")
   })
 })

@@ -52,6 +52,8 @@ export interface PostCnSpec {
   topics: "hash" | "hash-pair" | "none"
   /** Body text that only appears on the login wall. */
   loginText?: RegExp
+  /** Optional settle wait (ms) after editor mounts to catch async login modals before filling. */
+  authSettleMs?: number
   textLimit?: number
 }
 
@@ -70,7 +72,9 @@ const LOGIN_MODAL_SELECTORS = [
   "[class*='auth' i]",
   "[class*='passport' i]"
 ].join(", ")
-const LOGIN_MODAL_TEXT = /(?:扫码登录|扫描二维码登录|手机(?:号)?登录|验证码登录|密码登录|短信登录|微信扫码登录|登录\s*[/|／]\s*注册|账号登录|账密登录|请先登录|立即登录)/
+const LOGIN_MODAL_TEXT = /(?:扫码(?:快捷)?登录|扫描二维码登录|手机(?:号)?登录|验证码登录|密码登录|短信登录|微信扫码登录|登录\s*[/|／]\s*注册|账号登录|账密登录|请先登录|立即登录)/
+const STRONG_LOGIN_WALL = /(?:登录\s*[/|／]\s*注册|扫码(?:快捷)?登录|扫描二维码登录)/
+const STRONG_LOGIN_METHOD = /(?:验证码登录|密码登录|手机(?:号)?登录|短信登录|微信扫码登录)/
 export const IMAGE_INPUTS = [
   "input[type='file'][accept*='image']",
   "input[type='file'][accept*='.jpg']",
@@ -234,6 +238,156 @@ export function fillControl(element: TextControl, content: string): void {
   element.ownerDocument.getSelection()?.removeAllRanges()
 }
 
+async function clearEditableAsync(element: HTMLElement): Promise<void> {
+  if (!hasEditableContent(element)) return
+  const doc = element.ownerDocument
+  const EventConstructor = doc.defaultView?.Event ?? Event
+  const KeyboardConstructor = doc.defaultView?.KeyboardEvent ?? KeyboardEvent
+
+  for (let attempt = 0; attempt < 3 && hasEditableContent(element); attempt += 1) {
+    element.focus()
+    const range = selectAllContents(element)
+    doc.dispatchEvent(new EventConstructor("selectionchange"))
+    if (typeof doc.execCommand === "function") {
+      try {
+        doc.execCommand("selectAll", false)
+      } catch {
+        // Ignore when execCommand is unavailable.
+      }
+    }
+    if (typeof KeyboardConstructor !== "undefined" && attempt > 0) {
+      for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+        element.dispatchEvent(new KeyboardConstructor("keydown", {
+          key: "a",
+          code: "KeyA",
+          keyCode: 65,
+          which: 65,
+          bubbles: true,
+          cancelable: true,
+          ...mod
+        }))
+      }
+    }
+    await delay(80)
+
+    if (typeof doc.execCommand === "function") {
+      try {
+        doc.execCommand("delete", false)
+      } catch {
+        // Fall through to cut/beforeinput/Backspace deletion.
+      }
+    }
+    await delay(100)
+    if (!hasEditableContent(element)) break
+
+    selectAllContents(element)
+    doc.dispatchEvent(new EventConstructor("selectionchange"))
+    await delay(60)
+
+    if (typeof ClipboardEvent !== "undefined" && typeof DataTransfer !== "undefined") {
+      element.dispatchEvent(new ClipboardEvent("cut", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer()
+      }))
+      await delay(100)
+    }
+    if (!hasEditableContent(element)) break
+
+    if (typeof InputEvent !== "undefined") {
+      element.dispatchEvent(new InputEvent("beforeinput", {
+        inputType: "deleteContentBackward",
+        bubbles: true,
+        cancelable: true
+      }))
+    }
+    if (hasEditableContent(element) && typeof KeyboardConstructor !== "undefined") {
+      element.dispatchEvent(new KeyboardConstructor("keydown", {
+        key: "Backspace",
+        code: "Backspace",
+        keyCode: 8,
+        which: 8,
+        bubbles: true,
+        cancelable: true
+      }))
+      element.dispatchEvent(new KeyboardConstructor("keyup", {
+        key: "Backspace",
+        code: "Backspace",
+        keyCode: 8,
+        which: 8,
+        bubbles: true,
+        cancelable: true
+      }))
+    }
+    await delay(100)
+    if (!hasEditableContent(element)) break
+
+    if (attempt === 2) {
+      const fallbackRange = selectAllContents(element) ?? range
+      fallbackRange?.deleteContents()
+      if (hasEditableContent(element)) element.innerHTML = ""
+      if (typeof InputEvent !== "undefined") {
+        element.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }))
+      }
+      element.dispatchEvent(new EventConstructor("input", { bubbles: true }))
+      await delay(120)
+    }
+  }
+}
+
+/** Asynchronously clears any auto-restored draft in a contenteditable editor and fills new content without duplicating. */
+export async function fillControlAsync(element: TextControl, content: string): Promise<void> {
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    fillTextControl(element, content)
+    return
+  }
+  await clearEditableAsync(element)
+  if (compact(controlText(element)) === compact(content) && !element.querySelector("img")) {
+    return
+  }
+  element.focus()
+  selectAllContents(element)
+  const doc = element.ownerDocument
+  const EventConstructor = doc.defaultView?.Event ?? Event
+  doc.dispatchEvent(new EventConstructor("selectionchange"))
+  if (hasEditableContent(element)) await delay(60)
+
+  const html = composerHtml(content)
+  let pasteHandled = false
+  if (typeof ClipboardEvent !== "undefined" && typeof DataTransfer !== "undefined") {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData("text/html", html)
+    clipboardData.setData("text/plain", content)
+    const pasteEvent = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData })
+    pasteHandled = !element.dispatchEvent(pasteEvent)
+  }
+
+  const expected = compact(content).slice(0, 16)
+  if (pasteHandled && expected) {
+    const deadline = Date.now() + 800
+    while (Date.now() < deadline && !compact(controlText(element)).includes(expected)) {
+      await delay(80)
+    }
+  } else if (!hasEditableContent(element)) {
+    await delay(80)
+  }
+  if (!hasEditableContent(element)) {
+    if (typeof doc.execCommand === "function") {
+      try {
+        doc.execCommand("insertText", false, content)
+      } catch {
+        // Ignore and fall back to innerHTML.
+      }
+    }
+    if (!hasEditableContent(element)) {
+      element.innerHTML = html
+    }
+  }
+  element.dispatchEvent(new EventConstructor("input", { bubbles: true }))
+  element.dispatchEvent(new EventConstructor("change", { bubbles: true }))
+  doc.getSelection()?.removeAllRanges()
+}
+
 /** Body text for a post: Markdown image tokens are dropped because images go through the uploader. */
 export function postBody(markdown: string): string {
   return markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\n{3,}/g, "\n\n").trim()
@@ -348,7 +502,9 @@ export function hasVisibleLoginModal(loginText?: RegExp, editor: Element | null 
     document.body,
     document.querySelector("#app"),
     document.querySelector("#root"),
-    document.querySelector("#__next")
+    document.querySelector("#__next"),
+    document.querySelector("#__nuxt"),
+    document.querySelector("#__layout")
   ]
   for (const container of containers) {
     if (!container) continue
@@ -357,13 +513,28 @@ export function hasVisibleLoginModal(loginText?: RegExp, editor: Element | null 
       if (position === "fixed") candidates.add(child)
     }
   }
+  const matchesLogin = (text: string) => LOGIN_MODAL_TEXT.test(text) || Boolean(loginText?.test(text))
   for (const candidate of candidates) {
     if (candidate === document.body || candidate === document.documentElement) continue
     if (editor && (candidate === editor || candidate.contains(editor))) continue
     if (!visibleOverlay(candidate)) continue
     const text = (candidate.textContent ?? "").replace(/\s+/g, " ").trim()
     if (!text || text.length > 2000) continue
-    if (LOGIN_MODAL_TEXT.test(text) || (loginText && loginText.test(text))) return true
+    if (matchesLogin(text)) return true
+  }
+  // Class-name-agnostic fallback (e.g. Nuxt/Vue hashed modals nested arbitrarily deep):
+  // if the page body shows strong login wall text, check whether any fixed/high-z overlay
+  // or self-contained login block (not containing the editor) is visible.
+  const bodyText = document.body?.textContent?.replace(/\s+/g, " ") ?? ""
+  if (!matchesLogin(bodyText)) return false
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>("div, section, aside, form"))) {
+    if (editor && (el === editor || el.contains(editor))) continue
+    const text = (el.textContent ?? "").replace(/\s+/g, " ").trim()
+    if (!text || text.length > 2000 || !matchesLogin(text)) continue
+    if (!visibleOverlay(el)) continue
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el)
+    if (style?.position === "fixed") return true
+    if (STRONG_LOGIN_WALL.test(text) && STRONG_LOGIN_METHOD.test(text)) return true
   }
   return false
 }
@@ -442,18 +613,18 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
 
   async function switchMode(): Promise<void> {
     if (!spec.modeLabels?.length) return
-    if (firstVisible(spec.editor) || (spec.imagesFirst && hasVisibleImageUpload())) return
-    const tab = await waitForVisibleAction(spec.modeLabels, 6_000)
-    if (!tab) throw new PlatformPageChangedError(spec.name, `“${spec.modeLabels[0]}”入口`)
-    if (tab.getAttribute("aria-selected") !== "true" && !tab.closest(".ant-tabs-tab-active")) tab.click()
-    await delay(400)
-  }
-
-  async function waitForVisibleAction(labels: readonly string[], timeoutMs: number): Promise<HTMLElement | null> {
-    const deadline = Date.now() + timeoutMs
+    const deadline = Date.now() + 25_000
     for (;;) {
-      const found = findAction(labels)
-      if (found || Date.now() >= deadline) return found
+      checkCancelled()
+      if (loginRequired()) throw new Error(`请先登录${spec.site}，登录完成后从发布助手重试`)
+      if (firstVisible(spec.editor) || (spec.imagesFirst && hasVisibleImageUpload())) return
+      const tab = findAction(spec.modeLabels)
+      if (tab) {
+        if (tab.getAttribute("aria-selected") !== "true" && !tab.closest(".ant-tabs-tab-active")) tab.click()
+        await delay(400)
+        return
+      }
+      if (Date.now() >= deadline) throw new PlatformPageChangedError(spec.name, `“${spec.modeLabels[0]}”入口`)
       await delay(200)
     }
   }
@@ -511,7 +682,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
       }
     }
     const hasOpener = Boolean(spec.composerTriggers?.length || spec.composerLabels?.length)
-    let editor = await waitForVisible<TextControl>(spec.editor, hasOpener ? 1_500 : 12_000)
+    let editor = await waitForVisible<TextControl>(spec.editor, hasOpener ? 1_500 : (spec.imagesFirst ? 20_000 : 12_000))
     if (editor || !hasOpener) return editor
     await dismissBlockingModals()
     const deadline = Date.now() + 5_000
@@ -760,7 +931,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     const limit = spec.titleLimit ?? config.titleLimit
     const chars = Array.from(title)
     if (chars.length > limit) warnings.push(`标题超过${spec.name}上限，已按 ${limit} 个字符填充`)
-    fillControl(field, chars.slice(0, limit).join(""))
+    await fillControlAsync(field, chars.slice(0, limit).join(""))
   }
 
   async function prepareDraft(context: PrepareDraftContext): Promise<PrepareDraftResult> {
@@ -779,6 +950,16 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     if (!editor) throw new PlatformPageChangedError(spec.name, "正文编辑器")
     checkCancelled()
 
+    if (spec.authSettleMs) {
+      const settleDeadline = Date.now() + spec.authSettleMs
+      while (Date.now() < settleDeadline) {
+        checkCancelled()
+        if (loginRequired()) throw new Error(`请先登录${spec.site}，登录完成后从发布助手重试`)
+        await delay(200)
+      }
+      if (loginRequired()) throw new Error(`请先登录${spec.site}，登录完成后从发布助手重试`)
+    }
+
     const { article } = context.task
     const topics = topicText(article.tags, spec.topics)
     if (spec.topics === "none" && article.tags.some(tag => tag.trim())) {
@@ -791,7 +972,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
 
     await fillTitle(meaningfulTitle(article.title), warnings)
     if (content) {
-      fillControl(editor, content)
+      await fillControlAsync(editor, content)
       const expected = compact(content).slice(0, 16)
       for (let attempt = 0; attempt < 5 && !compact(controlText(editor)).includes(expected); attempt += 1) {
         await delay(200)
@@ -801,6 +982,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
 
     if (!uploadBeforeEditor) await uploadImages(context, editor, warnings)
     checkCancelled()
+    if (loginRequired()) throw new Error(`请先登录${spec.site}，登录完成后从发布助手重试`)
     return { draftUrl: location.href, warnings }
   }
 
