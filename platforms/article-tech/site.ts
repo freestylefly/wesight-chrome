@@ -36,6 +36,8 @@ export interface TechArticleSite {
   pasteImages?: boolean
   /** Site-driven image upload for editors whose image tool uses a custom dialog. */
   uploadImage?: (file: File, editor: FoundEditor) => Promise<boolean>
+  /** Optional predicate rejecting transient loading/placeholder image URLs during upload polling. */
+  uploadedImageFilter?: (url: string) => boolean
   /** Login pages that do not match the generic login/passport URL heuristic. */
   loginUrlPattern?: RegExp
   /** Hostnames that only serve login pages. */
@@ -58,6 +60,7 @@ export interface TechArticleSite {
 
 const TITLE_WAIT_MS = 20_000
 const QUICK_WAIT_MS = 1_500
+const NEW_DRAFT_WAIT_MS = 15_000
 const DEFAULT_IMAGE_TIMEOUT_MS = 15_000
 const DEFAULT_SETTLE_MS = 60
 
@@ -180,10 +183,14 @@ function snapshotEditorImages(editor: FoundEditor): Set<string> {
   return urls
 }
 
-async function waitForNewEditorImage(editor: FoundEditor, previous: ReadonlySet<string>): Promise<string | null> {
+async function waitForNewEditorImage(
+  editor: FoundEditor,
+  previous: ReadonlySet<string>,
+  filter?: (url: string) => boolean
+): Promise<string | null> {
   return waitFor(() => {
     for (const url of snapshotEditorImages(editor)) {
-      if (!previous.has(url)) return url
+      if (!previous.has(url) && (!filter || filter(url))) return url
     }
     return null
   }, imageTimeoutMs, 200)
@@ -210,7 +217,7 @@ async function uploadEditorImage(
     const previous = snapshotEditorImages(editor)
     const file = dataUrlToFile(await context.getAssetData(asset), asset)
     if (await site.uploadImage(file, editor)) {
-      const url = await waitForNewEditorImage(editor, previous)
+      const url = await waitForNewEditorImage(editor, previous, site.uploadedImageFilter)
       if (url) return url
     }
   }
@@ -228,7 +235,7 @@ async function uploadEditorImage(
       input.files = transfer.files
       input.dispatchEvent(new Event("change", { bubbles: true }))
       input.dispatchEvent(new Event("input", { bubbles: true }))
-      const url = await waitForNewEditorImage(editor, previous)
+      const url = await waitForNewEditorImage(editor, previous, site.uploadedImageFilter)
       if (url) return url
     }
   }
@@ -237,7 +244,7 @@ async function uploadEditorImage(
     const file = dataUrlToFile(await context.getAssetData(asset), asset)
     editor.element.focus()
     if (dispatchImagePaste(editor.element, file)) {
-      return waitForNewEditorImage(editor, previous)
+      return waitForNewEditorImage(editor, previous, site.uploadedImageFilter)
     }
   }
   return null
@@ -302,7 +309,18 @@ async function openEditorPage(site: TechArticleSite, label: string): Promise<Pre
   }
   if (!site.newDraftTexts?.length) return null
   if (await waitForAny(site.titleSelectors as string[], QUICK_WAIT_MS)) return null
-  const control = findActionByText(site.newDraftTexts, site.newDraftSelectors)
+  // Wait for SPA hydration in background tabs before declaring the new-draft entry missing.
+  const deadline = Date.now() + NEW_DRAFT_WAIT_MS
+  let control: HTMLElement | null = null
+  for (;;) {
+    assertNotBlocked(site)
+    if (findEditor(site.editors) || site.titleSelectors.some(selector => Boolean(document.querySelector(selector)))) {
+      return null
+    }
+    control = findActionByText(site.newDraftTexts, site.newDraftSelectors)
+    if (control || Date.now() >= deadline) break
+    await sleep(250)
+  }
   if (!control) throw new PlatformPageChangedError(label, "“写文章”入口")
   if (control instanceof HTMLAnchorElement && control.target === "_blank" && control.href) {
     return { draftUrl: control.href, warnings: [], editorPending: true }
