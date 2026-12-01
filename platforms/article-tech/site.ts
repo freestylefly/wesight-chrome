@@ -1,3 +1,4 @@
+import { sanitizePlatformHtml } from "~lib/content"
 import type { ARTICLE_TECH_PLATFORMS } from "~platforms/catalog/article-tech"
 import { PLATFORM_CONFIG } from "~platforms/config"
 import { fillTextControl, loginPageDetected, prepareArticle, referencedAssets, waitForAny } from "~platforms/dom"
@@ -34,6 +35,12 @@ export interface TechArticleSite {
   imageTriggers?: readonly string[]
   /** The editor uploads image files pasted into the body. */
   pasteImages?: boolean
+  /**
+   * For rich editors (e.g. Tiptap React NodeView) that strip raw `<img>` tags
+   * from pasted/written HTML: split HTML at image boundaries, insert text/HTML
+   * chunks via `execCommand('insertHTML')`, and paste image Files inline.
+   */
+  inlinePasteImages?: boolean
   /** Site-driven image upload for editors whose image tool uses a custom dialog. */
   uploadImage?: (file: File, editor: FoundEditor) => Promise<boolean>
   /** Optional predicate rejecting transient loading/placeholder image URLs during upload polling. */
@@ -163,11 +170,13 @@ function markdownImageUrls(text: string): string[] {
   return urls
 }
 
-function snapshotEditorImages(editor: FoundEditor): Set<string> {
+function snapshotEditorImages(editor: FoundEditor, editorOnly = false): Set<string> {
   const urls = new Set<string>()
-  const roots: ParentNode[] = editor.element.ownerDocument === document
-    ? [document]
-    : [document, editor.element.ownerDocument]
+  const roots: ParentNode[] = editorOnly
+    ? [editor.element]
+    : editor.element.ownerDocument === document
+      ? [document]
+      : [document, editor.element.ownerDocument]
   for (const root of roots) {
     for (const img of Array.from(root.querySelectorAll<HTMLImageElement>("img"))) {
       const url = normalizeImageUrl(img.currentSrc || img.src || img.getAttribute("src") || "")
@@ -186,10 +195,11 @@ function snapshotEditorImages(editor: FoundEditor): Set<string> {
 async function waitForNewEditorImage(
   editor: FoundEditor,
   previous: ReadonlySet<string>,
-  filter?: (url: string) => boolean
+  filter?: (url: string) => boolean,
+  editorOnly = false
 ): Promise<string | null> {
   return waitFor(() => {
-    for (const url of snapshotEditorImages(editor)) {
+    for (const url of snapshotEditorImages(editor, editorOnly)) {
       if (!previous.has(url) && (!filter || filter(url))) return url
     }
     return null
@@ -284,6 +294,195 @@ function replaceImages(markdown: string, html: string, assets: readonly PublishA
   return { markdown: nextMarkdown, html: parsed.body.innerHTML }
 }
 
+type InlineSegment =
+  | { type: "html"; html: string }
+  | { type: "asset"; asset: PublishAssetV1 }
+
+function localImagePlaceholder(src: string, alt: string): string {
+  const cleaned = src.split(/[?#]/, 1)[0] ?? ""
+  const base = cleaned.split(/[\\/]/).filter(Boolean).pop() ?? ""
+  return `【待插入图片：${base || alt.trim() || "未解析本地图片"}】`
+}
+
+function escapeHtmlText(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+}
+
+function splitHtmlByAssets(html: string, assets: readonly PublishAssetV1[]): InlineSegment[] {
+  const assetById = new Map(assets.map(asset => [asset.id, asset]))
+  const parsed = new DOMParser().parseFromString(sanitizePlatformHtml(html), "text/html")
+  const segments: InlineSegment[] = []
+  let htmlBuffer = ""
+
+  const flushHtml = () => {
+    if (htmlBuffer.trim()) segments.push({ type: "html", html: htmlBuffer })
+    htmlBuffer = ""
+  }
+
+  const processNode = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent ?? ""
+      if (text) htmlBuffer += escapeHtmlText(text)
+      return
+    }
+    if (!(node instanceof Element)) return
+    if (node.tagName === "IMG") {
+      const src = (node.getAttribute("src") ?? "").trim()
+      const match = /^wesight-asset:\/\/([^?#]+)/.exec(src)
+      const asset = match?.[1] ? assetById.get(match[1]) : undefined
+      if (asset) {
+        flushHtml()
+        segments.push({ type: "asset", asset })
+        return
+      }
+      if (!/^https?:\/\//i.test(src)) {
+        htmlBuffer += `<p>${localImagePlaceholder(src, node.getAttribute("alt") ?? "")}</p>`
+        return
+      }
+      htmlBuffer += node.outerHTML
+      return
+    }
+    if (node.querySelector("img")) {
+      let inlineChunk = ""
+      const flushInline = () => {
+        if (inlineChunk.trim()) htmlBuffer += `<p>${inlineChunk}</p>`
+        inlineChunk = ""
+      }
+      for (const child of Array.from(node.childNodes)) {
+        if (child instanceof Element && (child.tagName === "IMG" || child.querySelector("img"))) {
+          flushInline()
+          processNode(child)
+        } else if (child.nodeType === Node.TEXT_NODE) {
+          inlineChunk += escapeHtmlText(child.textContent ?? "")
+        } else if (child instanceof Element) {
+          inlineChunk += child.outerHTML
+        }
+      }
+      flushInline()
+      return
+    }
+    htmlBuffer += node.outerHTML
+  }
+
+  for (const child of Array.from(parsed.body.childNodes)) processNode(child)
+  flushHtml()
+  return segments
+}
+
+function moveCaretToEnd(element: HTMLElement): void {
+  element.focus()
+  const selection = element.ownerDocument.defaultView?.getSelection?.()
+  if (!selection) return
+  try {
+    const range = element.ownerDocument.createRange()
+    const last = element.lastElementChild
+    if (last && !last.matches("img, figure, .node-image") && !last.querySelector("img")) {
+      range.selectNodeContents(last)
+      range.collapse(false)
+    } else {
+      range.selectNodeContents(element)
+      range.collapse(false)
+    }
+    selection.removeAllRanges()
+    selection.addRange(range)
+  } catch {
+    // Best effort.
+  }
+  element.ownerDocument.dispatchEvent(new Event("selectionchange"))
+}
+
+async function ensureTrailingParagraph(element: HTMLElement): Promise<void> {
+  const last = element.lastElementChild
+  if (!last) return
+  const isImageBlock = last.matches("img, figure, .node-image")
+    || (Boolean(last.querySelector("img")) && !(last.textContent ?? "").trim())
+  if (!isImageBlock) return
+  moveCaretToEnd(element)
+  const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
+  const KeyboardConstructor = view?.KeyboardEvent ?? globalThis.KeyboardEvent
+  if (typeof KeyboardConstructor !== "undefined") {
+    for (const [key, code, keyCode] of [["ArrowRight", "ArrowRight", 39], ["Enter", "Enter", 13]] as const) {
+      element.dispatchEvent(new KeyboardConstructor("keydown", { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true } as KeyboardEventInit))
+      element.dispatchEvent(new KeyboardConstructor("keyup", { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true } as KeyboardEventInit))
+    }
+  }
+  await sleep(settleMs)
+}
+
+async function insertHtmlChunk(element: HTMLElement, chunkHtml: string): Promise<void> {
+  moveCaretToEnd(element)
+  await sleep(Math.min(40, settleMs))
+  let inserted = false
+  try {
+    const owner = element.ownerDocument
+    if (typeof owner.execCommand === "function") {
+      inserted = owner.execCommand("insertHTML", false, chunkHtml)
+    }
+  } catch {
+    inserted = false
+  }
+  if (!inserted) {
+    element.insertAdjacentHTML("beforeend", chunkHtml)
+  }
+  await sleep(settleMs)
+}
+
+async function fillInlineRichBody(
+  site: TechArticleSite,
+  editor: FoundEditor,
+  context: PrepareDraftContext,
+  rawHtml: string,
+  assets: readonly PublishAssetV1[]
+): Promise<{ filled: boolean; missing: PublishAssetV1[] }> {
+  await clearEditor(editor, settleMs)
+  const segments = splitHtmlByAssets(rawHtml, assets)
+  const missing: PublishAssetV1[] = []
+  let uploadedCount = 0
+  let uploadFailed = false
+
+  if (assets.length) context.reportProgress?.(`正在通过${site.siteName}编辑器上传图片`)
+
+  for (const segment of segments) {
+    if (segment.type === "html") {
+      await insertHtmlChunk(editor.element, segment.html)
+      continue
+    }
+    const { asset } = segment
+    let url: string | null = null
+    if (!uploadFailed) {
+      try {
+        moveCaretToEnd(editor.element)
+        await sleep(Math.min(40, settleMs))
+        const previous = snapshotEditorImages(editor, true)
+        const file = dataUrlToFile(await context.getAssetData(asset), asset)
+        if (dispatchImagePaste(editor.element, file)) {
+          url = await waitForNewEditorImage(editor, previous, site.uploadedImageFilter, true)
+        }
+      } catch {
+        url = null
+      }
+    }
+    if (url) {
+      uploadedCount++
+      context.uploadProgress?.complete(asset)
+      await sleep(Math.min(150, imageTimeoutMs))
+      await ensureTrailingParagraph(editor.element)
+    } else {
+      if (uploadedCount === 0) uploadFailed = true
+      missing.push(asset)
+      context.uploadProgress?.skip?.(asset)
+      await insertHtmlChunk(editor.element, `<p>${assetPlaceholder(asset)}</p>`)
+    }
+  }
+
+  const EventConstructor = editor.element.ownerDocument.defaultView?.Event ?? Event
+  editor.element.dispatchEvent(new EventConstructor("input", { bubbles: true }))
+  editor.element.dispatchEvent(new EventConstructor("change", { bubbles: true }))
+  editor.element.dispatchEvent(new EventConstructor("blur", { bubbles: true }))
+  const filled = Boolean((editor.display.textContent ?? "").replace(/\s+/g, "")) || uploadedCount > 0
+  return { filled, missing }
+}
+
 function assertNotBlocked(site: TechArticleSite): void {
   const blocked = site.blockedPages?.find(page => page.pattern.test(location.pathname))
   if (blocked) throw new Error(blocked.message)
@@ -343,50 +542,64 @@ export function createTechArticleAdapter(site: TechArticleSite): PlatformAdapter
     if (!editor) throw new PlatformPageChangedError(config.label, "正文编辑器")
 
     const images = referencedAssets(context)
-    const urls = new Map<string, string>()
-    const missing: PublishAssetV1[] = []
-    const supportsUpload = Boolean(site.uploadImage || site.imageInputs?.length || site.pasteImages)
+    const warnings: string[] = []
+    let filled: boolean
 
-    if (images.length && supportsUpload) {
-      context.reportProgress?.(`正在通过${site.siteName}编辑器上传图片`)
-      for (const asset of images) {
-        let url: string | null = null
-        if (site.uploadImage || urls.size > 0 || missing.length === 0) {
-          try {
-            url = await uploadEditorImage(site, editor, context, asset)
-          } catch {
-            url = null
+    if (site.inlinePasteImages && editor.mode === "rich") {
+      const article = prepareArticle(context, new Map(), config.titleLimit, config.shortLabel)
+      warnings.push(...article.warnings)
+      fillTitleControl(title, article.title)
+      const inlineResult = await fillInlineRichBody(site, editor, context, context.task.article.html, images)
+      filled = inlineResult.filled
+      for (const asset of inlineResult.missing) {
+        warnings.push(`图片“${asset.fileName}”未自动上传，正文中已留下“${assetPlaceholder(asset)}”，请用${site.siteName}编辑器插入图片后再发布`)
+      }
+    } else {
+      const urls = new Map<string, string>()
+      const missing: PublishAssetV1[] = []
+      const supportsUpload = Boolean(site.uploadImage || site.imageInputs?.length || site.pasteImages)
+
+      if (images.length && supportsUpload) {
+        context.reportProgress?.(`正在通过${site.siteName}编辑器上传图片`)
+        for (const asset of images) {
+          let url: string | null = null
+          if (site.uploadImage || urls.size > 0 || missing.length === 0) {
+            try {
+              url = await uploadEditorImage(site, editor, context, asset)
+            } catch {
+              url = null
+            }
+          }
+          if (url) {
+            urls.set(asset.id, url)
+            context.uploadProgress?.complete(asset)
+          } else {
+            missing.push(asset)
+            context.uploadProgress?.skip?.(asset)
           }
         }
-        if (url) {
-          urls.set(asset.id, url)
-          context.uploadProgress?.complete(asset)
-        } else {
+        if (urls.size > 0) {
+          await clearEditor(editor, settleMs)
+        }
+      } else {
+        for (const asset of images) {
           missing.push(asset)
           context.uploadProgress?.skip?.(asset)
         }
       }
-      if (urls.size > 0) {
-        await clearEditor(editor, settleMs)
-      }
-    } else {
-      for (const asset of images) {
-        missing.push(asset)
-        context.uploadProgress?.skip?.(asset)
-      }
-    }
 
-    const article = prepareArticle(context, urls, config.titleLimit, config.shortLabel)
-    const warnings = [...article.warnings]
-    const body = replaceImages(article.markdown, article.html, missing)
-    for (const asset of missing) {
-      warnings.push(`图片“${asset.fileName}”未自动上传，正文中已留下“${assetPlaceholder(asset)}”，请用${site.siteName}编辑器插入图片后再发布`)
-    }
+      const article = prepareArticle(context, urls, config.titleLimit, config.shortLabel)
+      warnings.push(...article.warnings)
+      const body = replaceImages(article.markdown, article.html, missing)
+      for (const asset of missing) {
+        warnings.push(`图片“${asset.fileName}”未自动上传，正文中已留下“${assetPlaceholder(asset)}”，请用${site.siteName}编辑器插入图片后再发布`)
+      }
 
-    fillTitleControl(title, article.title)
-    const filled = editor.mode === "markdown"
-      ? fillMarkdownEditor(editor, body.markdown)
-      : await fillRichEditor(editor, body.html, body.markdown, Math.max(settleMs * 25, settleMs))
+      fillTitleControl(title, article.title)
+      filled = editor.mode === "markdown"
+        ? fillMarkdownEditor(editor, body.markdown)
+        : await fillRichEditor(editor, body.html, body.markdown, Math.max(settleMs * 25, settleMs))
+    }
     if (!filled) warnings.push(`${site.siteName}正文可能没有完整填入，请检查编辑器内容，必要时手动粘贴`)
 
     const { tags, coverAssetId } = context.task.article

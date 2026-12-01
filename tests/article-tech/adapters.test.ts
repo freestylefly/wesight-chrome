@@ -563,50 +563,45 @@ describe("批 1a 技术社区文章 adapters", () => {
     expect(result.draftUrl).toBe(location.href)
   }, 10_000)
 
-  test("TencentCloud waits for blob: image preview to resolve to COS CDN URL on #cdc-rich-editor", async () => {
+  test("TencentCloud splits HTML at asset boundaries and pastes image Files inline on #cdc-rich-editor", async () => {
     setArticleTechTimings({ image: 500, settle: 20 })
     document.body.innerHTML = `
       <textarea class="cdc-article-editor__title-input" placeholder="请输入标题"></textarea>
       <div id="cdc-rich-editor" class="tiptap ProseMirror cdc-rich-editor" contenteditable="true"></div>`
     const editor = document.querySelector<HTMLElement>("#cdc-rich-editor")!
-    let selectedAll = false
-    editor.addEventListener("keydown", event => {
-      const keyEvent = event as KeyboardEvent
-      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) selectedAll = true
-      else if (keyEvent.key === "Backspace" && selectedAll) {
-        editor.innerHTML = ""
-        selectedAll = false
-      }
-    })
+    // Tiptap React NodeView ignores text/html paste; only File paste inserts a native node-image.
     editor.addEventListener("paste", event => {
       const data = (event as unknown as TestClipboardEvent).clipboardData
-      if (data?.files.length) {
-        event.preventDefault()
-        const img = document.createElement("img")
-        img.src = "blob:https://cloud.tencent.com/temp-preview-1"
-        editor.appendChild(img)
-        selectedAll = false
-        window.setTimeout(() => {
-          img.src = "https://developer-private-1258344699.cos.ap-guangzhou.myqcloud.com/editor/image/real-1.png"
-        }, 60)
-        return
-      }
-      const html = data?.getData("text/html") ?? ""
-      if (!html) return
+      if (!data?.files.length) return
       event.preventDefault()
-      editor.insertAdjacentHTML("beforeend", html)
+      const wrapper = document.createElement("div")
+      wrapper.className = "react-renderer node-image"
+      const img = document.createElement("img")
+      img.src = "blob:https://cloud.tencent.com/temp-preview-1"
+      wrapper.appendChild(img)
+      editor.appendChild(wrapper)
+      window.setTimeout(() => {
+        img.src = "https://developer-private-1258344699.cos.ap-guangzhou.myqcloud.com/editor/image/real-1.png"
+      }, 60)
     })
 
+    const task = makeTask("tencentcloud-article")
+    task.article.html = `<h2>第一段标题</h2><p>前置正文</p><p><img src="wesight-asset://${"1".repeat(64)}"></p><p>后置正文</p>`
     const complete = vi.fn()
     const result = await ARTICLE_TECH_ADAPTERS["tencentcloud-article"].prepareDraft({
-      task: makeTask("tencentcloud-article"),
+      task,
       getAssetData: async () => "data:image/png;base64,AQID",
       uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
     })
 
     expect(complete).toHaveBeenCalledOnce()
+    expect(editor.querySelectorAll(".node-image img")).toHaveLength(1)
     expect(editor.innerHTML).toContain("https://developer-private-1258344699.cos.ap-guangzhou.myqcloud.com/editor/image/real-1.png")
+    expect(editor.innerHTML).toContain("第一段标题")
+    expect(editor.innerHTML).toContain("后置正文")
     expect(editor.innerHTML).not.toContain("blob:")
+    expect(editor.innerHTML.indexOf("前置正文")).toBeLessThan(editor.innerHTML.indexOf("real-1.png"))
+    expect(editor.innerHTML.indexOf("real-1.png")).toBeLessThan(editor.innerHTML.indexOf("后置正文"))
     expect(result.warnings.some(w => w.includes("未自动上传"))).toBe(false)
   })
 

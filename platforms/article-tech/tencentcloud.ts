@@ -13,6 +13,7 @@ export const tencentcloudArticleAdapter = createTechArticleAdapter({
     { selector: ".ProseMirror[contenteditable='true'], .public-DraftEditor-content[contenteditable='true'], [contenteditable='true'][role='textbox']", mode: "rich" }
   ],
   pasteImages: true,
+  inlinePasteImages: true,
   loginUrlPattern: /^https:\/\/[^/]+\/login(?:[/?#]|$)/,
   settingsHint: "标签、来源声明与封面请在腾讯云开发者社区发布设置中确认"
 })
