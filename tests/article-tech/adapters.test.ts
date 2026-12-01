@@ -562,4 +562,105 @@ describe("批 1a 技术社区文章 adapters", () => {
     expect(document.querySelector(".kalamu-area")!.textContent).toContain("小标题")
     expect(result.draftUrl).toBe(location.href)
   }, 10_000)
+
+  test("TencentCloud waits for blob: image preview to resolve to COS CDN URL on #cdc-rich-editor", async () => {
+    setArticleTechTimings({ image: 500, settle: 20 })
+    document.body.innerHTML = `
+      <textarea class="cdc-article-editor__title-input" placeholder="请输入标题"></textarea>
+      <div id="cdc-rich-editor" class="tiptap ProseMirror cdc-rich-editor" contenteditable="true"></div>`
+    const editor = document.querySelector<HTMLElement>("#cdc-rich-editor")!
+    let selectedAll = false
+    editor.addEventListener("keydown", event => {
+      const keyEvent = event as KeyboardEvent
+      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) selectedAll = true
+      else if (keyEvent.key === "Backspace" && selectedAll) {
+        editor.innerHTML = ""
+        selectedAll = false
+      }
+    })
+    editor.addEventListener("paste", event => {
+      const data = (event as unknown as TestClipboardEvent).clipboardData
+      if (data?.files.length) {
+        event.preventDefault()
+        const img = document.createElement("img")
+        img.src = "blob:https://cloud.tencent.com/temp-preview-1"
+        editor.appendChild(img)
+        selectedAll = false
+        window.setTimeout(() => {
+          img.src = "https://developer-private-1258344699.cos.ap-guangzhou.myqcloud.com/editor/image/real-1.png"
+        }, 60)
+        return
+      }
+      const html = data?.getData("text/html") ?? ""
+      if (!html) return
+      event.preventDefault()
+      editor.insertAdjacentHTML("beforeend", html)
+    })
+
+    const complete = vi.fn()
+    const result = await ARTICLE_TECH_ADAPTERS["tencentcloud-article"].prepareDraft({
+      task: makeTask("tencentcloud-article"),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    })
+
+    expect(complete).toHaveBeenCalledOnce()
+    expect(editor.innerHTML).toContain("https://developer-private-1258344699.cos.ap-guangzhou.myqcloud.com/editor/image/real-1.png")
+    expect(editor.innerHTML).not.toContain("blob:")
+    expect(result.warnings.some(w => w.includes("未自动上传"))).toBe(false)
+  })
+
+  test("Volcengine uploads via ByteMD CodeMirror paste and avoids false incomplete warning when DOM is virtualized", async () => {
+    setArticleTechTimings({ image: 500, settle: 20 })
+    document.body.innerHTML = `
+      <input placeholder="请输入标题">
+      <div class="arco-upload arco-upload-type-picture-card"><input type="file" accept="image/*"></div>
+      <div class="bytemd-editor"><div class="CodeMirror cm-s-default CodeMirror-wrap"><textarea></textarea><div class="CodeMirror-code"></div></div></div>`
+    const coverInput = document.querySelector<HTMLInputElement>(".arco-upload input[type='file']")!
+    const coverChange = vi.fn()
+    coverInput.addEventListener("change", coverChange)
+    const textarea = document.querySelector<HTMLTextAreaElement>(".CodeMirror textarea")!
+    const code = document.querySelector<HTMLElement>(".CodeMirror-code")!
+    let fullValue = ""
+    let selectedAll = false
+    textarea.addEventListener("keydown", event => {
+      const keyEvent = event as KeyboardEvent
+      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) selectedAll = true
+      else if (keyEvent.key === "Backspace" && selectedAll) {
+        fullValue = ""
+        code.textContent = ""
+        selectedAll = false
+      }
+    })
+    textarea.addEventListener("paste", event => {
+      const data = (event as unknown as TestClipboardEvent).clipboardData
+      if (data?.files.length) {
+        event.preventDefault()
+        fullValue += "\n![](https://p3-sign.byteimg.com/tos-cn-i-tlddhu82om/real-1.png)"
+        code.textContent = fullValue
+        selectedAll = false
+        return
+      }
+      const text = data?.getData("text/plain") ?? ""
+      fullValue += text
+      // Simulate CodeMirror 5 line virtualization: only the tail viewport lines are in the DOM.
+      code.textContent = fullValue.slice(-80)
+      event.preventDefault()
+    })
+
+    const longTask = makeTask("volcengine-article")
+    longTask.article.markdown = `${"第一段很长的内容".repeat(20)}\n\n![示意图](wesight-asset://${"1".repeat(64)})\n\n末尾总结段落用于验证虚拟化尾行。`
+    const complete = vi.fn()
+    const result = await ARTICLE_TECH_ADAPTERS["volcengine-article"].prepareDraft({
+      task: longTask,
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    })
+
+    expect(coverChange).not.toHaveBeenCalled()
+    expect(complete).toHaveBeenCalledOnce()
+    expect(fullValue).toContain("![示意图](https://p3-sign.byteimg.com/tos-cn-i-tlddhu82om/real-1.png)")
+    expect(result.warnings.some(w => w.includes("正文可能没有完整填入"))).toBe(false)
+    expect(result.warnings.some(w => w.includes("未自动上传"))).toBe(false)
+  })
 })

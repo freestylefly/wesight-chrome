@@ -107,10 +107,20 @@ function normalized(text: string): string {
 }
 
 function shows(display: HTMLElement, expected: string): boolean {
-  const target = normalized(expected).slice(0, 16)
-  if (!target) return true
-  const current = display instanceof HTMLTextAreaElement ? display.value : display.textContent ?? ""
-  return normalized(current).includes(target)
+  const full = normalized(expected)
+  if (!full) return true
+  const current = normalized(display instanceof HTMLTextAreaElement ? display.value : display.textContent ?? "")
+  if (!current) return false
+  const head = full.slice(0, 16)
+  if (current.includes(head)) return true
+  // CodeMirror 5/6 virtualizes DOM lines and scrolls to the cursor at the end
+  // after pasting long articles, so the head may be scrolled out of the DOM
+  // while the tail lines are rendered in the viewport.
+  if (full.length > 16) {
+    const tail = full.slice(-16)
+    if (current.includes(tail)) return true
+  }
+  return false
 }
 
 function execCommand(element: HTMLElement, command: string, value?: string): boolean {
