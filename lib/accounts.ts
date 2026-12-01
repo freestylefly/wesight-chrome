@@ -17,10 +17,13 @@ type Probe = (get: Getter) => Promise<AccountRecord>
  */
 export function assignAccount(accounts: AccountStateMap, platformId: PlatformId, account: AccountRecord): void {
   for (const id of accountPlatformIds(platformId)) {
+    const ownGrantCheck = id === platformId && account.state === "permission_missing"
     if (id !== platformId && (account.state === "permission_missing" || accounts[id].state === "permission_missing")) continue
+    // The grant check answers instantly, so it is often older than a peer's network probe
+    // that already wrote this platform; it still decides, since nothing else can be read.
     const previousTime = Date.parse(accounts[id].checkedAt ?? "")
     const checkedTime = Date.parse(account.checkedAt ?? "")
-    if (Number.isFinite(previousTime) && Number.isFinite(checkedTime) && previousTime > checkedTime) continue
+    if (!ownGrantCheck && Number.isFinite(previousTime) && Number.isFinite(checkedTime) && previousTime > checkedTime) continue
     accounts[id] = account
   }
 }

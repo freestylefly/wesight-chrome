@@ -436,6 +436,14 @@ describe("assignAccount", () => {
     expect(accounts["bilibili-article"].state).toBe("login_required")
   })
 
+  it("lets the instant grant check win over a later peer probe already stored", () => {
+    const accounts = blank()
+    assignAccount(accounts, "bilibili-article", { state: "login_required", checkedAt: "2026-12-01T00:00:05Z" })
+    assignAccount(accounts, "bilibili-post", { state: "permission_missing", checkedAt: "2026-12-01T00:00:01Z" })
+    expect(accounts["bilibili-post"].state).toBe("permission_missing")
+    expect(accounts["bilibili-article"].state).toBe("login_required")
+  })
+
   it("keeps a missing grant on its own platform only", () => {
     const accounts = blank()
     assignAccount(accounts, "bilibili-article", { state: "logged_in", name: "a", checkedAt: "2026-12-01T00:00:00Z" })
