@@ -30,6 +30,12 @@ export interface PostCnSpec {
   modeLabels?: string[]
   /** Image file input selectors. Omitted when images cannot be added automatically. */
   imageInput?: string[]
+  /** Clickable toolbar triggers that lazily mount `imageInput`. */
+  imageTriggers?: string[]
+  /** Dropzone selectors that accept DragEvent("drop") with image files. */
+  dropZone?: string[]
+  /** Fall back to dropping image files onto `dropZone` (or editor) when no file input is mounted. */
+  dropImages?: boolean
   /** Fall back to pasting image files into the editor when no file input is mounted. */
   pasteImages?: boolean
   /** The text editor only appears after images are chosen (e.g. 抖音图文). */
@@ -44,6 +50,21 @@ export interface PostCnSpec {
 }
 
 const IMAGE_FAILURE = /(?:上传失败|图片失败|重试上传|格式不支持|图片过大|超出.{0,6}限制)/
+const LOGIN_MODAL_SELECTORS = [
+  "dialog[open]",
+  "[role='dialog']",
+  "[aria-modal='true']",
+  "[class*='modal' i]",
+  "[class*='dialog' i]",
+  "[class*='popup' i]",
+  "[class*='drawer' i]",
+  "[class*='overlay' i]",
+  "[class*='mask' i]",
+  "[class*='login' i]",
+  "[class*='auth' i]",
+  "[class*='passport' i]"
+].join(", ")
+const LOGIN_MODAL_TEXT = /(?:扫码登录|扫描二维码登录|手机(?:号)?登录|验证码登录|密码登录|短信登录|微信扫码登录|登录\s*[/|／]\s*注册|账号登录|账密登录|请先登录|立即登录)/
 export const IMAGE_INPUTS = [
   "input[type='file'][accept*='image']",
   "input[type='file'][accept*='.jpg']",
@@ -88,9 +109,37 @@ export function isFinalAction(element: Element): boolean {
   return FINAL_ACTIONS.has(compact(element.textContent)) || FINAL_ACTIONS.has(element.getAttribute("aria-label") ?? "")
 }
 
+function queryAllInShadow<T extends Element>(selector: string, root: ParentNode = document): T[] {
+  const results: T[] = []
+  const visit = (node: ParentNode) => {
+    for (const element of Array.from(node.querySelectorAll("*"))) {
+      const shadow = element.shadowRoot
+      if (!shadow) continue
+      try {
+        results.push(...Array.from(shadow.querySelectorAll<T>(selector)))
+      } catch {
+        // Ignore invalid selectors.
+      }
+      visit(shadow)
+    }
+  }
+  visit(root)
+  return results
+}
+
+function queryAll<T extends Element>(selector: string): T[] {
+  let light: T[] = []
+  try {
+    light = Array.from(document.querySelectorAll<T>(selector))
+  } catch {
+    return []
+  }
+  return light.length ? light : queryAllInShadow<T>(selector)
+}
+
 function firstVisible<T extends Element>(selectors: readonly string[]): T | null {
   for (const selector of selectors) {
-    const match = Array.from(document.querySelectorAll<T>(selector)).find(visible)
+    const match = queryAll<T>(selector).find(visible)
     if (match) {
       noteSelector(selector)
       return match
@@ -122,19 +171,61 @@ function controlText(element: TextControl): string {
   return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ? element.value : element.textContent ?? ""
 }
 
+function hasEditableContent(element: Element): boolean {
+  return Boolean((element.textContent ?? "").replace(/[\s\u200B\uFEFF]+/g, "")) || Boolean(element.querySelector("img"))
+}
+
+function selectAllContents(element: HTMLElement): Range | null {
+  const doc = element.ownerDocument
+  const selection = doc.getSelection()
+  if (!selection) return null
+  const range = doc.createRange()
+  range.selectNodeContents(element)
+  selection.removeAllRanges()
+  selection.addRange(range)
+  return range
+}
+
+function clearEditable(element: HTMLElement): void {
+  if (!hasEditableContent(element)) return
+  const doc = element.ownerDocument
+  element.focus()
+  const range = selectAllContents(element)
+  if (doc.activeElement === element && typeof doc.execCommand === "function") {
+    try {
+      doc.execCommand("selectAll", false)
+      doc.execCommand("delete", false)
+    } catch {
+      // Fall through to manual clearing when execCommand is unavailable or blocked.
+    }
+  }
+  if (hasEditableContent(element)) {
+    const fallbackRange = selectAllContents(element) ?? range
+    if (typeof InputEvent !== "undefined") {
+      element.dispatchEvent(new InputEvent("beforeinput", {
+        inputType: "deleteContentBackward",
+        bubbles: true,
+        cancelable: true
+      }))
+    }
+    if (hasEditableContent(element)) {
+      fallbackRange?.deleteContents()
+      const EventConstructor = doc.defaultView?.Event ?? Event
+      element.dispatchEvent(new EventConstructor("input", { bubbles: true }))
+    }
+  }
+}
+
 export function fillControl(element: TextControl, content: string): void {
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     fillTextControl(element, content)
     return
   }
+  clearEditable(element)
   element.focus()
-  const selection = element.ownerDocument.getSelection()
-  const range = element.ownerDocument.createRange()
-  range.selectNodeContents(element)
-  selection?.removeAllRanges()
-  selection?.addRange(range)
+  selectAllContents(element)
   fillEditable(element, composerHtml(content), content)
-  selection?.removeAllRanges()
+  element.ownerDocument.getSelection()?.removeAllRanges()
 }
 
 /** Body text for a post: Markdown image tokens are dropped because images go through the uploader. */
@@ -158,29 +249,86 @@ function imageAssets(context: PrepareDraftContext): PublishAssetV1[] {
   return context.task.assets.filter(asset => asset.mimeType.startsWith("image/"))
 }
 
-/** The smallest ancestor of the file input that also holds the editor, so feed images stay out of the count. */
-export function uploadRoot(input: HTMLInputElement, editor: Element | null): ParentNode {
+function parentOrHost(element: Element): Element | null {
+  if (element.parentElement) return element.parentElement
+  const root = element.getRootNode()
+  return typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot ? root.host : null
+}
+
+/** The smallest ancestor of the upload control that also holds the editor, so feed images stay out of the count. */
+export function uploadRoot(control: Element, editor: Element | null): ParentNode {
   if (editor) {
-    for (let ancestor = input.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    for (let ancestor = parentOrHost(control); ancestor; ancestor = parentOrHost(ancestor)) {
       if (ancestor.contains(editor)) return ancestor
     }
   }
-  return input.closest("form, [role='dialog']") ?? input.parentElement ?? document
+  return control.closest("form, [role='dialog']") ?? parentOrHost(control) ?? document
 }
 
 export function previewCount(root: ParentNode): number {
-  return Array.from(root.querySelectorAll<HTMLImageElement>("img"))
+  const scope = root instanceof Node && !root.isConnected ? document : root
+  return Array.from(scope.querySelectorAll<HTMLImageElement>("img"))
     .filter(image => visible(image) && Boolean(image.getAttribute("src")))
     .length
 }
 
 function failureText(root: ParentNode): string | null {
-  const nodes = [root, ...Array.from(root.querySelectorAll("[role='alert']"))]
+  const scope = root instanceof Node && !root.isConnected ? document : root
+  const nodes = [scope, ...Array.from(scope.querySelectorAll("[role='alert']"))]
   for (const node of nodes) {
     const text = (node.textContent ?? "").replace(/\s+/g, " ").trim()
     if (IMAGE_FAILURE.test(text)) return text.slice(0, 160)
   }
   return null
+}
+
+function visibleOverlay(element: Element): boolean {
+  if (!visible(element)) return false
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    const style = current.ownerDocument.defaultView?.getComputedStyle(current)
+    if (style?.opacity === "0" || style?.pointerEvents === "none") return false
+  }
+  return true
+}
+
+/** Detects a visible login modal/overlay even when an editor remains rendered in the DOM behind it. */
+export function hasVisibleLoginModal(loginText?: RegExp, editor: Element | null = null): boolean {
+  const candidates = new Set<Element>(document.querySelectorAll(LOGIN_MODAL_SELECTORS))
+  const containers: Array<Element | null> = [
+    document.body,
+    document.querySelector("#app"),
+    document.querySelector("#root"),
+    document.querySelector("#__next")
+  ]
+  for (const container of containers) {
+    if (!container) continue
+    for (const child of Array.from(container.children)) {
+      const position = child.ownerDocument.defaultView?.getComputedStyle(child)?.position
+      if (position === "fixed") candidates.add(child)
+    }
+  }
+  for (const candidate of candidates) {
+    if (candidate === document.body || candidate === document.documentElement) continue
+    if (editor && (candidate === editor || candidate.contains(editor))) continue
+    if (!visibleOverlay(candidate)) continue
+    const text = (candidate.textContent ?? "").replace(/\s+/g, " ").trim()
+    if (!text || text.length > 2000) continue
+    if (LOGIN_MODAL_TEXT.test(text) || (loginText && loginText.test(text))) return true
+  }
+  return false
+}
+
+function createDragEvent(type: string, dataTransfer: DataTransfer): Event {
+  if (typeof DragEvent !== "undefined") {
+    const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer })
+    if (!event.dataTransfer) {
+      Object.defineProperty(event, "dataTransfer", { configurable: true, value: dataTransfer })
+    }
+    return event
+  }
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, "dataTransfer", { configurable: true, value: dataTransfer })
+  return event
 }
 
 export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec: PostCnSpec; loginRequired(): boolean } {
@@ -193,14 +341,27 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
 
   function loginRequired(): boolean {
     if (loginPageDetected()) return true
+    const editor = firstVisible(spec.editor)
+    if (hasVisibleLoginModal(spec.loginText, editor)) return true
     if (!spec.loginText) return false
     const body = document.body?.textContent?.replace(/\s+/g, " ") ?? ""
-    return spec.loginText.test(body) && !firstVisible(spec.editor)
+    return spec.loginText.test(body) && !editor
+  }
+
+  function hasVisibleImageUpload(): boolean {
+    if (spec.dropZone?.length && firstVisible(spec.dropZone)) return true
+    for (const selector of spec.imageInput ?? IMAGE_INPUTS) {
+      for (const input of queryAll<HTMLInputElement>(selector)) {
+        if (input.disabled) continue
+        if (visible(input) || (input.parentElement && visible(input.parentElement))) return true
+      }
+    }
+    return false
   }
 
   async function switchMode(): Promise<void> {
     if (!spec.modeLabels?.length) return
-    if (firstVisible(spec.editor) || (spec.imagesFirst && firstVisible(spec.imageInput ?? IMAGE_INPUTS))) return
+    if (firstVisible(spec.editor) || (spec.imagesFirst && hasVisibleImageUpload())) return
     const tab = await waitForVisibleAction(spec.modeLabels, 6_000)
     if (!tab) throw new PlatformPageChangedError(spec.name, `“${spec.modeLabels[0]}”入口`)
     if (tab.getAttribute("aria-selected") !== "true") tab.click()
@@ -219,7 +380,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
   function findBestImageInput(selectors: readonly string[]): HTMLInputElement | null {
     let fallback: HTMLInputElement | null = null
     for (const selector of selectors) {
-      for (const input of Array.from(document.querySelectorAll<HTMLInputElement>(selector))) {
+      for (const input of queryAll<HTMLInputElement>(selector)) {
         if (input.disabled) continue
         if (input.parentElement && visible(input.parentElement)) {
           noteSelector(selector)
@@ -251,6 +412,72 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     return editor
   }
 
+  async function dropImagesOntoTarget(
+    context: PrepareDraftContext,
+    targetElement: HTMLElement,
+    editor: Element | null,
+    images: PublishAssetV1[],
+    warnings: string[]
+  ): Promise<boolean> {
+    if (typeof DataTransfer === "undefined") return false
+    const root: ParentNode = editor ? uploadRoot(targetElement, editor) : document
+    const baseline = previewCount(root)
+    const files = await Promise.all(images.map(asset => postAssetFile(context, asset)))
+    const dispatchDrop = (element: HTMLElement, batch: File[]) => {
+      const transfer = new DataTransfer()
+      for (const file of batch) transfer.items.add(file)
+      element.dispatchEvent(createDragEvent("dragenter", transfer))
+      element.dispatchEvent(createDragEvent("dragover", transfer))
+      element.dispatchEvent(createDragEvent("drop", transfer))
+    }
+
+    let reported = 0
+    const waitForProgress = async (target: number, timeoutMs: number, stallMs?: number): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      let lastAdvance = Date.now()
+      while (reported < target && Date.now() < deadline) {
+        checkCancelled()
+        const failure = failureText(root)
+        if (failure) {
+          context.uploadProgress?.fail(images[Math.min(reported, images.length - 1)]!)
+          throw new Error(`${spec.name}图片上传失败：${failure}`)
+        }
+        const completed = Math.min(target, previewCount(root) - baseline)
+        if (completed > reported) {
+          while (reported < completed) context.uploadProgress?.complete(images[reported++]!)
+          lastAdvance = Date.now()
+        }
+        if (reported >= target) break
+        if (stallMs && reported > 0 && Date.now() - lastAdvance >= stallMs) break
+        await delay(200)
+      }
+    }
+
+    // Try multi-file drop first (works for multi-image dropzones and survives view transitions).
+    dispatchDrop(targetElement, files)
+    await waitForProgress(images.length, 15_000, 3_000)
+    if (reported === 0) return false
+    if (reported >= images.length) return true
+
+    // If the dropzone only consumed one file per drop, feed remaining files sequentially.
+    while (reported < images.length) {
+      checkCancelled()
+      const currentTarget = targetElement.isConnected
+        ? targetElement
+        : (spec.dropZone?.length ? firstVisible<HTMLElement>(spec.dropZone) : null)
+      if (!currentTarget) break
+      const prev = reported
+      dispatchDrop(currentTarget, [files[reported]!])
+      await waitForProgress(reported + 1, 12_000)
+      if (reported === prev) break
+    }
+    if (reported < images.length) {
+      images.slice(reported).forEach(item => context.uploadProgress?.skip?.(item))
+      warnings.push(`未能确认${spec.name}图片全部上传完成（识别到 ${reported}/${images.length} 张），请在编辑页检查`)
+    }
+    return true
+  }
+
   async function pasteImagesIntoEditor(
     context: PrepareDraftContext,
     editor: HTMLElement,
@@ -268,9 +495,14 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
       transfer.items.add(file)
       editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }))
       const target = reported + 1
-      const deadline = Date.now() + 6_000
+      const deadline = Date.now() + (reported === 0 ? 6_000 : 12_000)
       while (reported < target && Date.now() < deadline) {
         checkCancelled()
+        const failure = failureText(document)
+        if (failure) {
+          context.uploadProgress?.fail(images[Math.min(reported, images.length - 1)]!)
+          throw new Error(`${spec.name}图片上传失败：${failure}`)
+        }
         const completed = Math.min(target, previewCount(document) - baseline)
         while (reported < completed) context.uploadProgress?.complete(images[reported++]!)
         if (reported >= target) break
@@ -289,25 +521,51 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
   async function uploadImages(context: PrepareDraftContext, editor: Element | null, warnings: string[]): Promise<void> {
     const images = imageAssets(context)
     if (!images.length) return
-    if (!spec.imageInput) {
+    const hasDropStrategy = Boolean(spec.dropZone?.length || spec.dropImages)
+    const hasPasteStrategy = Boolean(spec.pasteImages && editor instanceof HTMLElement)
+    if (!spec.imageInput && !hasDropStrategy && !hasPasteStrategy) {
       images.forEach(asset => context.uploadProgress?.skip?.(asset))
       warnings.push(`${spec.name}暂不支持自动添加图片，请在编辑页手动添加 ${images.length} 张图片`)
       return
     }
-    const input = await waitForImageInput(spec.imageInput, spec.pasteImages && editor ? 5_000 : 15_000)
+
+    let input: HTMLInputElement | null = null
+    if (spec.imageInput?.length) {
+      const initialWait = spec.imageTriggers?.length
+        ? 800
+        : (hasDropStrategy || hasPasteStrategy ? 3_000 : 15_000)
+      input = await waitForImageInput(spec.imageInput, initialWait)
+      if (!input && spec.imageTriggers?.length) {
+        const trigger = firstVisible<HTMLElement>(spec.imageTriggers)
+        if (trigger && !isFinalAction(trigger)) {
+          trigger.click()
+          input = await waitForImageInput(spec.imageInput, 3_000)
+        }
+      }
+    }
+
     if (!input) {
-      if (spec.pasteImages && editor instanceof HTMLElement) {
+      if (hasDropStrategy) {
+        const dropTarget = spec.dropZone?.length
+          ? await waitForVisible<HTMLElement>(spec.dropZone, 3_000)
+          : (editor instanceof HTMLElement ? editor : null)
+        if (dropTarget) {
+          const dropped = await dropImagesOntoTarget(context, dropTarget, editor, images, warnings)
+          if (dropped) return
+        }
+      }
+      if (hasPasteStrategy && editor instanceof HTMLElement) {
         const pasted = await pasteImagesIntoEditor(context, editor, images, warnings)
         if (pasted) return
-        if (!spec.requiresImages) {
-          images.forEach(asset => context.uploadProgress?.skip?.(asset))
-          warnings.push(`${spec.name}未找到图片上传控件，请在编辑页手动添加 ${images.length} 张图片`)
-          return
-        }
+      }
+      if (!spec.requiresImages && (hasDropStrategy || hasPasteStrategy)) {
+        images.forEach(asset => context.uploadProgress?.skip?.(asset))
+        warnings.push(`${spec.name}未找到图片上传控件，请在编辑页手动添加 ${images.length} 张图片`)
+        return
       }
       throw new PlatformPageChangedError(spec.name, "图片上传控件")
     }
-    const root = uploadRoot(input, editor)
+    const root: ParentNode = editor ? uploadRoot(input, editor) : document
     const baseline = previewCount(root)
     // A multi-select input takes every image in order; otherwise feed them one by one.
     const batches = input.multiple ? [images] : images.map(asset => [asset])
@@ -370,6 +628,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     if (uploadBeforeEditor) await uploadImages(context, null, warnings)
 
     const editor = await waitForEditor()
+    if (loginRequired()) throw new Error(`请先登录${spec.site}，登录完成后从发布助手重试`)
     if (!editor) throw new PlatformPageChangedError(spec.name, "正文编辑器")
     checkCancelled()
 

@@ -15,5 +15,5 @@ export const xiaoheihePostAdapter = createPostCnAdapter({
   titleLimit: 30,
   imageInput: IMAGE_INPUTS,
   topics: "none",
-  loginText: /(?:扫码登录|验证码登录|手机号登录)/
+  loginText: /(?:扫码登录|验证码登录|手机号登录|登录\s*[/|／]\s*注册)/
 })

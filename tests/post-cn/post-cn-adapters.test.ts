@@ -6,7 +6,7 @@ import { POST_CN_ADAPTERS } from "~platforms/adapters/post-cn"
 import { platformDefinition } from "~platforms/catalog"
 import { POST_CN_PLATFORMS } from "~platforms/catalog/post-cn"
 import { platformFromUrl } from "~platforms/config"
-import { findAction, isFinalAction, postBody, topicText, type createPostCnAdapter } from "~platforms/post-cn/common"
+import { createPostCnAdapter, fillControl, findAction, hasVisibleLoginModal, isFinalAction, postBody, topicText } from "~platforms/post-cn/common"
 import type { PublishTaskV1 } from "~types/protocol"
 
 type PostCnAdapter = ReturnType<typeof createPostCnAdapter>
@@ -269,5 +269,187 @@ describe("国内动态 shared behaviour", () => {
     expect(topicText(["#AI#", " ", "模型"], "hash-pair")).toBe("#AI# #模型#")
     expect(topicText(["AI"], "hash")).toBe("#AI")
     expect(topicText(["AI"], "none")).toBe("")
+  })
+
+  test("fillControl replaces existing auto-restored draft content without duplicating", () => {
+    document.body.innerHTML = `<div contenteditable="true"><p>旧草稿第一段</p><img src="https://cdn.test/stale.png"></div>`
+    const editor = document.querySelector<HTMLElement>("[contenteditable='true']")!
+    fillControl(editor, "全新正文")
+    expect(text(editor)).toBe("全新正文")
+    expect(editor.querySelector("img")).toBeNull()
+
+    // Editor with a paste listener (like ProseMirror) also replaces cleanly instead of appending.
+    editor.innerHTML = "<p>自动恢复的旧内容</p>"
+    editor.addEventListener("paste", event => {
+      const clipboard = (event as unknown as TestClipboardEvent).clipboardData
+      const plain = clipboard?.getData("text/plain") ?? ""
+      editor.appendChild(document.createTextNode(plain))
+    })
+    fillControl(editor, "替换后的正文")
+    expect(text(editor)).toBe("替换后的正文")
+  })
+
+  test("detects visible login modal overlaying a visible editor (e.g. xiaoheihe-post)", async () => {
+    load("xiaoheihe")
+    const modal = document.createElement("div")
+    modal.className = "login-modal-wrap"
+    modal.innerHTML = "<h3>登录/注册</h3><p>手机号登录 验证码登录</p>"
+    document.body.appendChild(modal)
+
+    const adapter = POST_CN_ADAPTERS["xiaoheihe-post"]
+    expect(hasVisibleLoginModal(undefined, document.querySelector("[data-testid='editor']"))).toBe(true)
+    await expect(adapter.detectAccount()).resolves.toMatchObject({ loggedIn: false })
+    await expect(adapter.prepareDraft({
+      task: task("xiaoheihe-post", 0),
+      getAssetData: async () => ""
+    })).rejects.toThrow(/请先登录/)
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe("")
+
+    // Hidden modal (display:none or opacity:0) must not false-positive.
+    modal.style.opacity = "0"
+    await expect(adapter.detectAccount()).resolves.toEqual({ loggedIn: true })
+  })
+
+  test("detects fixed-position login overlay without modal class names", () => {
+    load("xiaoheihe")
+    const overlay = document.createElement("div")
+    overlay.style.position = "fixed"
+    overlay.innerHTML = "<div>扫码登录</div>"
+    document.body.appendChild(overlay)
+    expect(hasVisibleLoginModal(undefined, document.querySelector("[data-testid='editor']"))).toBe(true)
+  })
+
+  test("uploads images via DragEvent drop zone (multi-file and single-file fallback)", async () => {
+    document.body.innerHTML = `
+      <main>
+        <div contenteditable="true" data-testid="editor"></div>
+        <div class="drop-area">点击上传 或直接将图片文件拖入此区域</div>
+        <div class="previews"></div>
+      </main>
+    `
+    const dropArea = document.querySelector<HTMLElement>(".drop-area")!
+    const previews = document.querySelector<HTMLElement>(".previews")!
+    const droppedEvents: string[] = []
+    const droppedNames: string[] = []
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      dropArea.addEventListener(type, event => {
+        droppedEvents.push(type)
+        if (type !== "drop") return
+        const dt = (event as DragEvent).dataTransfer
+        for (const file of Array.from(dt?.files ?? [])) {
+          droppedNames.push(file.name)
+          const img = document.createElement("img")
+          img.src = `https://cdn.test/${file.name}`
+          previews.appendChild(img)
+        }
+      })
+    }
+
+    const adapter = createPostCnAdapter({
+      id: "douyin-post",
+      name: "测试图文",
+      site: "测试站点",
+      editor: ["[data-testid='editor']"],
+      dropZone: [".drop-area"],
+      topics: "none"
+    })
+    const complete = vi.fn()
+    const result = await adapter.prepareDraft({
+      task: task("douyin-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(droppedEvents).toEqual(["dragenter", "dragover", "drop"])
+    expect(droppedNames).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(result.warnings.some(w => /未能确认|未找到/.test(w))).toBe(false)
+  })
+
+  test("clicks imageTriggers to reveal lazy file input and pierces Shadow DOM inputs", async () => {
+    document.body.innerHTML = `
+      <main>
+        <div contenteditable="true" data-testid="editor"></div>
+        <button type="button" class="img-trigger">图片</button>
+        <div class="shadow-host"></div>
+        <div class="previews"></div>
+      </main>
+    `
+    const trigger = document.querySelector<HTMLElement>(".img-trigger")!
+    const host = document.querySelector<HTMLElement>(".shadow-host")!
+    const previews = document.querySelector<HTMLElement>(".previews")!
+    const uploaded: string[] = []
+
+    trigger.addEventListener("click", () => {
+      const shadow = host.attachShadow({ mode: "open" })
+      const wrap = document.createElement("div")
+      const input = document.createElement("input")
+      input.type = "file"
+      input.accept = "image/*"
+      input.multiple = true
+      Object.defineProperty(input, "files", { configurable: true, writable: true, value: null })
+      input.addEventListener("change", () => {
+        for (const file of Array.from(input.files ?? [])) {
+          uploaded.push(file.name)
+          const img = document.createElement("img")
+          img.src = `https://cdn.test/${file.name}`
+          previews.appendChild(img)
+        }
+      })
+      wrap.appendChild(input)
+      shadow.appendChild(wrap)
+    })
+
+    const adapter = createPostCnAdapter({
+      id: "zhihu-post",
+      name: "测试触发",
+      site: "测试站点",
+      editor: ["[data-testid='editor']"],
+      imageInput: ["input[type='file'][accept*='image']"],
+      imageTriggers: [".img-trigger"],
+      topics: "none"
+    })
+    const complete = vi.fn()
+    await adapter.prepareDraft({
+      task: task("zhihu-post", 2),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(uploaded).toEqual(["image-1.png", "image-2.png"])
+    expect(complete).toHaveBeenCalledTimes(2)
+  })
+
+  test("switchMode skips clicking mode tab when imagesFirst already has a hidden file input inside a visible wrapper", async () => {
+    document.body.innerHTML = `
+      <main>
+        <section class="upload">
+          <input type="file" accept="image/*" multiple style="display: none" data-reveals=".form">
+          <div class="previews"></div>
+        </section>
+        <section class="form" hidden>
+          <div id="work-description-edit" contenteditable="true" data-testid="editor"></div>
+        </section>
+      </main>
+    `
+    const input = document.querySelector<HTMLInputElement>("input[type='file']")!
+    Object.defineProperty(input, "files", { configurable: true, writable: true, value: null })
+    input.addEventListener("change", () => {
+      const previews = document.querySelector(".previews")!
+      for (const file of Array.from(input.files ?? [])) {
+        const img = document.createElement("img")
+        img.src = `https://cdn.test/${file.name}`
+        previews.appendChild(img)
+      }
+      document.querySelector<HTMLElement>(".form")?.removeAttribute("hidden")
+    })
+
+    const adapter = POST_CN_ADAPTERS["kuaishou-post"]
+    const complete = vi.fn()
+    await adapter.prepareDraft({
+      task: task("kuaishou-post", 2),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI#世界模型`)
   })
 })
