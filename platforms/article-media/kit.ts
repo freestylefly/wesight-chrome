@@ -48,6 +48,8 @@ export interface ArticleEditorSpec {
   imageTriggers?: string[]
   /** The editor uploads image files pasted into the body. */
   pasteImages?: boolean
+  /** The editor uploads image files dropped onto the body. */
+  dropImages?: boolean
   /**
    * Site-driven image upload for editors whose image tool is a dialog (e.g. a
    * crop step that must be confirmed). Resolves true once the file was handed
@@ -373,6 +375,22 @@ async function waitForNewImage(editor: HTMLElement, previous: ReadonlySet<string
   }, imageTimeoutMs, 200)
 }
 
+function dispatchDrop(element: HTMLElement, file: File): boolean {
+  const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
+  const TransferConstructor = view?.DataTransfer ?? globalThis.DataTransfer
+  if (typeof TransferConstructor === "undefined") return false
+  const transfer = new TransferConstructor()
+  transfer.items.add(file)
+  const EventConstructor = view?.DragEvent ?? globalThis.DragEvent ?? view?.Event ?? Event
+  for (const type of ["dragenter", "dragover", "drop"]) {
+    const event = typeof (view?.DragEvent ?? globalThis.DragEvent) !== "undefined"
+      ? new EventConstructor(type, { bubbles: true, cancelable: true, dataTransfer: transfer } as DragEventInit)
+      : Object.assign(new EventConstructor(type, { bubbles: true, cancelable: true }), { dataTransfer: transfer })
+    element.dispatchEvent(event)
+  }
+  return true
+}
+
 async function uploadThroughEditor(
   spec: ArticleEditorSpec,
   editor: HTMLElement,
@@ -410,7 +428,16 @@ async function uploadThroughEditor(
     const file = dataUrlToFile(await context.getAssetData(asset), asset)
     editor.focus()
     const pasted = dispatchPaste(editor, transfer => transfer.items.add(file))
-    if (pasted.dispatched) return waitForNewImage(editor, previous)
+    if (pasted.dispatched) {
+      const url = await waitForNewImage(editor, previous)
+      if (url) return url
+    }
+  }
+  if (spec.dropImages) {
+    const previous = snapshotImages(editor)
+    const file = dataUrlToFile(await context.getAssetData(asset), asset)
+    editor.focus()
+    if (dispatchDrop(editor, file)) return waitForNewImage(editor, previous)
   }
   return null
 }

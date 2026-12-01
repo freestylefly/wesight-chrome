@@ -448,7 +448,7 @@ describe("article-media adapters", () => {
     expect(platformFromUrl(result.draftUrl)).toBe("zsxq-article")
   })
 
-  test("fills 知识星球 /article page targeting .title-container input and Quill body with paste image upload", async () => {
+  test("fills 知识星球 /article page targeting .title-container input and Quill body with drop image upload", async () => {
     setPath("/article?groupId=48885245141458&wesight_target=article")
     document.body.innerHTML = `
       <input class="copy-input" placeholder="复制链接">
@@ -465,16 +465,17 @@ describe("article-media adapters", () => {
         selectedAll = false
       }
     })
+    editor.addEventListener("drop", event => {
+      const data = (event as unknown as { dataTransfer?: TestDataTransfer }).dataTransfer
+      if (!data?.files.length) return
+      event.preventDefault()
+      const img = document.createElement("img")
+      img.src = "https://images.zsxq.com/uploaded-1.png"
+      editor.appendChild(img)
+      selectedAll = false
+    })
     editor.addEventListener("paste", event => {
       const data = (event as unknown as TestClipboardEvent).clipboardData
-      if (data?.files.length) {
-        event.preventDefault()
-        const img = document.createElement("img")
-        img.src = "https://images.zsxq.com/uploaded-1.png"
-        editor.appendChild(img)
-        selectedAll = false
-        return
-      }
       const html = data?.getData("text/html") ?? ""
       if (!html) return
       event.preventDefault()

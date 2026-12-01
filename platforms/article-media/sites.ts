@@ -182,7 +182,7 @@ export const zsxqArticleAdapter = createArticleAdapter({
   body: ["div.ql-editor[contenteditable='true']", ...BODY_FALLBACKS],
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
-  pasteImages: true,
+  dropImages: true,
   notes: ["目标星球、标签和是否同步为主题请在知识星球编辑页确认"]
 })
 
