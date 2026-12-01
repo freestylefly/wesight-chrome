@@ -481,4 +481,35 @@ describe("批 1a 技术社区文章 adapters", () => {
     expect(skip).toHaveBeenCalledTimes(2)
     expect(failResult.warnings.filter(w => w.includes("未自动上传"))).toHaveLength(2)
   })
+
+  test("51CTO uploads body images via mavon-editor .op-image input without touching .upload-img cover input", async () => {
+    document.body.innerHTML = `
+      <input placeholder="请输入标题">
+      <div class="upload-img"><input type="file" class="upload_input" accept="image/*"></div>
+      <div class="op-image"><div class="dropdown-item"><input type="file" accept="image/png,image/jpeg" style="display:none"></div></div>
+      <textarea class="write-area auto-textarea-input"></textarea>`
+    const coverInput = document.querySelector<HTMLInputElement>(".upload_input")!
+    const bodyInput = document.querySelector<HTMLInputElement>(".op-image input[type='file']")!
+    const textarea = document.querySelector<HTMLTextAreaElement>("textarea.write-area")!
+    Object.defineProperty(coverInput, "files", { configurable: true, writable: true, value: null })
+    Object.defineProperty(bodyInput, "files", { configurable: true, writable: true, value: null })
+    const coverChange = vi.fn()
+    coverInput.addEventListener("change", coverChange)
+    bodyInput.addEventListener("change", () => {
+      textarea.value += "\n![](https://s2.51cto.com/images/mavon-1.png)"
+    })
+
+    const complete = vi.fn()
+    const result = await ARTICLE_TECH_ADAPTERS["51cto-article"].prepareDraft({
+      task: makeTask("51cto-article"),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    })
+
+    expect(coverChange).not.toHaveBeenCalled()
+    expect(complete).toHaveBeenCalledOnce()
+    expect(textarea.value).toContain("![示意图](https://s2.51cto.com/images/mavon-1.png)")
+    expect(textarea.value.match(/mavon-1\.png/g)).toHaveLength(1)
+    expect(result.warnings.some(w => w.includes("未自动上传"))).toBe(false)
+  })
 })
