@@ -18,6 +18,7 @@ export const jianshuArticleAdapter = createTechArticleAdapter({
     { selector: ".kalamu-area[contenteditable='true'], [contenteditable='true'][role='textbox']", mode: "rich" }
   ],
   newDraftTexts: ["新建文章"],
+  pasteImages: true,
   loginUrlPattern: /\/sign_(?:in|up)(?:[/?#]|$)/,
   settingsHint: "简书没有标签与封面设置，文集与发布选项请在简书编辑页确认"
 })
