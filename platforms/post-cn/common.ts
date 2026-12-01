@@ -38,6 +38,8 @@ export interface PostCnSpec {
   imageTriggers?: string[]
   /** Dropzone selectors that accept DragEvent("drop") with image files. */
   dropZone?: string[]
+  /** Visible dropzone text pattern (matches innermost visible element) when class names are hashed. */
+  dropZoneText?: RegExp
   /** Fall back to dropping image files onto `dropZone` (or editor) when no file input is mounted. */
   dropImages?: boolean
   /** Fall back to pasting image files into the editor when no file input is mounted. */
@@ -274,28 +276,50 @@ interface ImageSnapshot {
   srcs: Set<string>
 }
 
-function visibleImages(root: ParentNode): HTMLImageElement[] {
+function extractBackgroundImageUrl(element: Element): string {
+  if (!(element instanceof HTMLElement)) return ""
+  const inline = element.style.backgroundImage || element.style.background
+  const raw = inline && inline !== "none"
+    ? inline
+    : (element.ownerDocument.defaultView?.getComputedStyle(element)?.backgroundImage ?? "")
+  if (!raw || raw === "none") return ""
+  const match = /url\(\s*['"]?([^'")]+)['"]?\s*\)/i.exec(raw)
+  const url = match?.[1]?.trim() ?? ""
+  return /^(?:https?:|blob:|data:image\/|\/\/)/i.test(url) ? url : ""
+}
+
+function visibleMediaSources(root: ParentNode): string[] {
   const scope = root instanceof Node && !root.isConnected ? document : root
-  return Array.from(scope.querySelectorAll<HTMLImageElement>("img"))
-    .filter(image => visible(image) && Boolean(image.getAttribute("src")))
+  const sources: string[] = []
+  for (const image of Array.from(scope.querySelectorAll<HTMLImageElement>("img"))) {
+    if (!visible(image)) continue
+    const src = image.getAttribute("src")?.trim() ?? ""
+    if (src) sources.push(`img:${src}`)
+  }
+  for (const element of Array.from(scope.querySelectorAll<HTMLElement>("[style*='background-image'], [style*='background:']"))) {
+    if (!visible(element) || element.querySelector("img[src]")) continue
+    const url = extractBackgroundImageUrl(element)
+    if (url) sources.push(`bg:${url}`)
+  }
+  return sources
 }
 
 function snapshotImages(root: ParentNode): ImageSnapshot {
-  const images = visibleImages(root)
+  const sources = visibleMediaSources(root)
   return {
-    count: images.length,
-    srcs: new Set(images.map(image => image.getAttribute("src") ?? ""))
+    count: sources.length,
+    srcs: new Set(sources)
   }
 }
 
 function addedPreviewCount(root: ParentNode, baseline: ImageSnapshot): number {
-  const images = visibleImages(root)
-  const byNewSrc = images.filter(image => !baseline.srcs.has(image.getAttribute("src") ?? "")).length
-  return Math.max(byNewSrc, images.length - baseline.count)
+  const sources = visibleMediaSources(root)
+  const byNewSrc = sources.filter(src => !baseline.srcs.has(src)).length
+  return Math.max(byNewSrc, sources.length - baseline.count)
 }
 
 export function previewCount(root: ParentNode): number {
-  return visibleImages(root).length
+  return visibleMediaSources(root).length
 }
 
 function failureText(root: ParentNode): string | null {
@@ -374,8 +398,39 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     return spec.loginText.test(body) && !editor
   }
 
+  function findDropTargetByText(pattern: RegExp): HTMLElement | null {
+    const candidates = Array.from(document.querySelectorAll<HTMLElement>("div, section, label, button, span, p"))
+      .filter(element => {
+        if (!visible(element) || isFinalAction(element)) return false
+        const text = compact(element.textContent)
+        return text.length > 0 && text.length <= 200 && pattern.test(text)
+      })
+    return candidates.find(element => !candidates.some(other => other !== element && element.contains(other))) ?? null
+  }
+
+  function findDropTarget(editor: Element | null): HTMLElement | null {
+    if (spec.dropZone?.length) {
+      const matched = firstVisible<HTMLElement>(spec.dropZone)
+      if (matched) return matched
+    }
+    if (spec.dropZoneText) {
+      const byText = findDropTargetByText(spec.dropZoneText)
+      if (byText) return byText
+    }
+    return spec.dropImages && editor instanceof HTMLElement ? editor : null
+  }
+
+  async function waitForDropTarget(editor: Element | null, timeoutMs: number): Promise<HTMLElement | null> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const found = findDropTarget(editor)
+      if (found || Date.now() >= deadline) return found
+      await delay(200)
+    }
+  }
+
   function hasVisibleImageUpload(): boolean {
-    if (spec.dropZone?.length && firstVisible(spec.dropZone)) return true
+    if ((spec.dropZone?.length || spec.dropZoneText) && findDropTarget(null)) return true
     for (const selector of spec.imageInput ?? IMAGE_INPUTS) {
       for (const input of queryAll<HTMLInputElement>(selector)) {
         if (input.disabled) continue
@@ -455,22 +510,27 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
         await delay(250)
       }
     }
-    let editor = await waitForVisible<TextControl>(spec.editor, spec.composerLabels?.length ? 1_500 : 12_000)
-    if (editor) return editor
+    const hasOpener = Boolean(spec.composerTriggers?.length || spec.composerLabels?.length)
+    let editor = await waitForVisible<TextControl>(spec.editor, hasOpener ? 1_500 : 12_000)
+    if (editor || !hasOpener) return editor
     await dismissBlockingModals()
-    if (spec.composerTriggers?.length) {
-      const trigger = await waitForVisible<HTMLElement>(spec.composerTriggers, 3_000)
+    const deadline = Date.now() + 5_000
+    let opener: HTMLElement | null = null
+    for (;;) {
+      const trigger = spec.composerTriggers?.length ? firstVisible<HTMLElement>(spec.composerTriggers) : null
       if (trigger && !isFinalAction(trigger)) {
-        trigger.click()
-        editor = await waitForVisible<TextControl>(spec.editor, 6_000)
-        if (editor) return editor
+        opener = trigger
+        break
       }
+      const action = spec.composerLabels?.length ? findAction(spec.composerLabels) : null
+      if (action && !action.closest("[role='dialog'], dialog, form, [aria-modal='true']")) {
+        opener = action
+        break
+      }
+      if (Date.now() >= deadline) break
+      await delay(200)
     }
-    if (!spec.composerLabels?.length) return null
-    // The opener lives on the page; a matching control inside an open composer
-    // (dialog or form) may be that composer's own submit button.
-    const opener = await waitForVisibleAction(spec.composerLabels, 5_000)
-    if (opener && !opener.closest("[role='dialog'], dialog, form, [aria-modal='true']")) opener.click()
+    if (opener) opener.click()
     editor = await waitForVisible<TextControl>(spec.editor, 12_000)
     return editor
   }
@@ -485,6 +545,11 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     if (typeof DataTransfer === "undefined") return false
     const root: ParentNode = editor ? uploadRoot(targetElement, editor) : document
     const baseline = snapshotImages(root)
+    const docBaseline = root === document ? baseline : snapshotImages(document)
+    const countAdded = () => {
+      const inRoot = addedPreviewCount(root, baseline)
+      return inRoot > 0 || root === document ? inRoot : addedPreviewCount(document, docBaseline)
+    }
     const files = await Promise.all(images.map(asset => postAssetFile(context, asset)))
     const dispatchDrop = (element: HTMLElement, batch: File[]) => {
       const transfer = new DataTransfer()
@@ -495,9 +560,10 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     }
 
     let reported = 0
-    const waitForProgress = async (target: number, timeoutMs: number, stallMs?: number): Promise<void> => {
-      const deadline = Date.now() + timeoutMs
-      let lastAdvance = Date.now()
+    const waitForProgress = async (target: number, timeoutMs: number, firstTimeoutMs?: number, stallMs?: number): Promise<void> => {
+      const start = Date.now()
+      const deadline = start + timeoutMs
+      let lastAdvance = start
       while (reported < target && Date.now() < deadline) {
         checkCancelled()
         const failure = failureText(root)
@@ -505,12 +571,13 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
           context.uploadProgress?.fail(images[Math.min(reported, images.length - 1)]!)
           throw new Error(`${spec.name}图片上传失败：${failure}`)
         }
-        const completed = Math.min(target, addedPreviewCount(root, baseline))
+        const completed = Math.min(target, countAdded())
         if (completed > reported) {
           while (reported < completed) context.uploadProgress?.complete(images[reported++]!)
           lastAdvance = Date.now()
         }
         if (reported >= target) break
+        if (firstTimeoutMs && reported === 0 && Date.now() - start >= firstTimeoutMs) break
         if (stallMs && reported > 0 && Date.now() - lastAdvance >= stallMs) break
         await delay(200)
       }
@@ -518,16 +585,14 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
 
     // Try multi-file drop first (works for multi-image dropzones and survives view transitions).
     dispatchDrop(targetElement, files)
-    await waitForProgress(images.length, 15_000, 3_000)
+    await waitForProgress(images.length, 15_000, 6_000, 3_000)
     if (reported === 0) return false
     if (reported >= images.length) return true
 
     // If the dropzone only consumed one file per drop, feed remaining files sequentially.
     while (reported < images.length) {
       checkCancelled()
-      const currentTarget = targetElement.isConnected
-        ? targetElement
-        : (spec.dropZone?.length ? firstVisible<HTMLElement>(spec.dropZone) : null)
+      const currentTarget = targetElement.isConnected ? targetElement : findDropTarget(editor)
       if (!currentTarget) break
       const prev = reported
       dispatchDrop(currentTarget, [files[reported]!])
@@ -581,55 +646,21 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     return reported > 0
   }
 
-  async function uploadImages(context: PrepareDraftContext, editor: Element | null, warnings: string[]): Promise<void> {
-    const images = imageAssets(context)
-    if (!images.length) return
-    const hasDropStrategy = Boolean(spec.dropZone?.length || spec.dropImages)
-    const hasPasteStrategy = Boolean(spec.pasteImages && editor instanceof HTMLElement)
-    if (!spec.imageInput && !hasDropStrategy && !hasPasteStrategy) {
-      images.forEach(asset => context.uploadProgress?.skip?.(asset))
-      warnings.push(`${spec.name}暂不支持自动添加图片，请在编辑页手动添加 ${images.length} 张图片`)
-      return
-    }
-
-    let input: HTMLInputElement | null = null
-    if (spec.imageInput?.length) {
-      const initialWait = spec.imageTriggers?.length
-        ? 800
-        : (hasDropStrategy || hasPasteStrategy ? 3_000 : 15_000)
-      input = await waitForImageInput(spec.imageInput, initialWait)
-      if (!input && spec.imageTriggers?.length) {
-        const trigger = firstVisible<HTMLElement>(spec.imageTriggers)
-        if (trigger && !isFinalAction(trigger)) {
-          trigger.click()
-          input = await waitForImageInput(spec.imageInput, 3_000)
-        }
-      }
-    }
-
-    if (!input) {
-      if (hasDropStrategy) {
-        const dropTarget = spec.dropZone?.length
-          ? await waitForVisible<HTMLElement>(spec.dropZone, 3_000)
-          : (editor instanceof HTMLElement ? editor : null)
-        if (dropTarget) {
-          const dropped = await dropImagesOntoTarget(context, dropTarget, editor, images, warnings)
-          if (dropped) return
-        }
-      }
-      if (hasPasteStrategy && editor instanceof HTMLElement) {
-        const pasted = await pasteImagesIntoEditor(context, editor, images, warnings)
-        if (pasted) return
-      }
-      if (!spec.requiresImages && (hasDropStrategy || hasPasteStrategy)) {
-        images.forEach(asset => context.uploadProgress?.skip?.(asset))
-        warnings.push(`${spec.name}未找到图片上传控件，请在编辑页手动添加 ${images.length} 张图片`)
-        return
-      }
-      throw new PlatformPageChangedError(spec.name, "图片上传控件")
-    }
+  async function uploadThroughFileInput(
+    context: PrepareDraftContext,
+    input: HTMLInputElement,
+    editor: Element | null,
+    images: PublishAssetV1[],
+    warnings: string[],
+    hasFallback: boolean
+  ): Promise<boolean> {
     const root: ParentNode = editor ? uploadRoot(input, editor) : document
     const baseline = snapshotImages(root)
+    const docBaseline = root === document ? baseline : snapshotImages(document)
+    const countAdded = () => {
+      const inRoot = addedPreviewCount(root, baseline)
+      return inRoot > 0 || root === document ? inRoot : addedPreviewCount(document, docBaseline)
+    }
     // A multi-select input takes every image in order; otherwise feed them one by one.
     const batches = input.multiple ? [images] : images.map(asset => [asset])
     let reported = 0
@@ -641,7 +672,8 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
       input.dispatchEvent(new Event("change", { bubbles: true }))
       input.dispatchEvent(new Event("input", { bubbles: true }))
       const target = reported + batch.length
-      const deadline = Date.now() + 60_000
+      const start = Date.now()
+      const deadline = start + 60_000
       while (reported < target) {
         checkCancelled()
         const failure = failureText(root)
@@ -649,17 +681,69 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
           context.uploadProgress?.fail(images[reported]!)
           throw new Error(`${spec.name}图片上传失败：${failure}`)
         }
-        const completed = Math.min(target, addedPreviewCount(root, baseline))
+        const completed = Math.min(target, countAdded())
         while (reported < completed) context.uploadProgress?.complete(images[reported++]!)
         if (reported >= target) break
+        if (hasFallback && reported === 0 && Date.now() - start >= 6_000) return false
         if (Date.now() >= deadline) {
           images.slice(reported).forEach(asset => context.uploadProgress?.skip?.(asset))
           warnings.push(`未能确认${spec.name}图片全部上传完成（识别到 ${reported}/${images.length} 张），请在编辑页检查`)
-          return
+          return true
         }
         await delay(250)
       }
     }
+    return reported > 0
+  }
+
+  async function uploadImages(context: PrepareDraftContext, editor: Element | null, warnings: string[]): Promise<void> {
+    const images = imageAssets(context)
+    if (!images.length) return
+    const hasDropStrategy = Boolean(spec.dropZone?.length || spec.dropZoneText || spec.dropImages)
+    const hasPasteStrategy = Boolean(spec.pasteImages && editor instanceof HTMLElement)
+    if (!spec.imageInput && !hasDropStrategy && !hasPasteStrategy) {
+      images.forEach(asset => context.uploadProgress?.skip?.(asset))
+      warnings.push(`${spec.name}暂不支持自动添加图片，请在编辑页手动添加 ${images.length} 张图片`)
+      return
+    }
+
+    let input: HTMLInputElement | null = null
+    if (spec.imageInput?.length) {
+      const initialWait = spec.imageTriggers?.length
+        ? 800
+        : (hasDropStrategy || hasPasteStrategy ? 2_000 : 15_000)
+      input = await waitForImageInput(spec.imageInput, initialWait)
+      if (!input && spec.imageTriggers?.length) {
+        const trigger = firstVisible<HTMLElement>(spec.imageTriggers)
+        if (trigger && !isFinalAction(trigger)) {
+          trigger.click()
+          input = await waitForImageInput(spec.imageInput, 3_000)
+        }
+      }
+    }
+
+    if (input) {
+      const uploaded = await uploadThroughFileInput(context, input, editor, images, warnings, hasDropStrategy || hasPasteStrategy)
+      if (uploaded) return
+    }
+
+    if (hasDropStrategy) {
+      const dropTarget = await waitForDropTarget(editor, 3_000)
+      if (dropTarget) {
+        const dropped = await dropImagesOntoTarget(context, dropTarget, editor, images, warnings)
+        if (dropped) return
+      }
+    }
+    if (hasPasteStrategy && editor instanceof HTMLElement) {
+      const pasted = await pasteImagesIntoEditor(context, editor, images, warnings)
+      if (pasted) return
+    }
+    if (!spec.requiresImages && (hasDropStrategy || hasPasteStrategy)) {
+      images.forEach(asset => context.uploadProgress?.skip?.(asset))
+      warnings.push(`${spec.name}未找到图片上传控件，请在编辑页手动添加 ${images.length} 张图片`)
+      return
+    }
+    throw new PlatformPageChangedError(spec.name, "图片上传控件")
   }
 
   async function fillTitle(title: string, warnings: string[]): Promise<void> {
