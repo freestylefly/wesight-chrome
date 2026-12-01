@@ -38,6 +38,7 @@ import { assertPlatformPermission, ensurePlatformContentScript, isPermissionFail
 import { taskForPlatform } from "~lib/platform-task"
 import { PlatformLoginMonitor } from "~lib/platform-login"
 import { sendTabMessageWithRetry } from "~lib/tab-message"
+import { claimNextQueuedPlatforms, DEFAULT_TASK_CONCURRENCY, isSettledPlatformStatus } from "~lib/task-queue"
 import { createTaskTabs, restoreTaskTabs } from "~lib/task-tabs"
 import {
   getLocal,
@@ -89,6 +90,7 @@ const xiaohongshuRuns = new Set<number>()
 const prepareRuns = new Set<string>()
 const pendingTabs = new Map<number, { taskId: string; platformId: PlatformId }>()
 const openingWatchers = new Map<string, ReturnType<typeof setTimeout>[]>()
+const taskWindowIds = new Map<string, number | undefined>()
 const PUBLISH_CENTER_PATH = "tabs/publish.html"
 const OPENING_COMPLETE_GRACE_MS = 350
 const OPENING_WATCH_DELAYS_MS = [2_500, 6_500, 15_000] as const
@@ -336,7 +338,8 @@ async function reportStatus(
   runtime: RuntimeTask,
   platformId: PlatformId,
   status: PlatformTaskStatus,
-  values: Partial<{ message: string; tabId: number; draftUrl: string; warnings: string[] }> = {}
+  values: Partial<{ message: string; tabId: number; draftUrl: string; warnings: string[] }> = {},
+  options: { pumpQueue?: boolean } = {}
 ): Promise<void> {
   if (status !== "opening") clearOpeningWatch(runtime.task.taskId, platformId)
   await setPlatformStatus(runtime.task.taskId, platformId, status, values)
@@ -359,8 +362,13 @@ async function reportStatus(
   const summary = await getTaskSummary(runtime.task.taskId)
   if (summary && runtime.task.targets.every(target => ["ready", "cancelled"].includes(summary.platforms[target].status))) {
     runtimes.delete(runtime.task.taskId)
+    taskWindowIds.delete(runtime.task.taskId)
     // Local tasks stay resumable from IndexedDB; bridge tokens are dropped once done.
     if (!runtime.local) await removeSession(SESSION_KEYS.taskAccess)
+    return
+  }
+  if (options.pumpQueue !== false && isSettledPlatformStatus(status)) {
+    void pumpTaskQueue(runtime).catch(() => undefined)
   }
 }
 
@@ -556,11 +564,32 @@ async function prepareOpeningTabOnComplete(tabId: number, url?: string): Promise
   }, OPENING_COMPLETE_GRACE_MS)
 }
 
-async function createPlatformTabs(runtime: RuntimeTask, windowId?: number): Promise<void> {
+async function openClaimedPlatforms(
+  runtime: RuntimeTask,
+  platforms: PlatformId[],
+  windowId?: number
+): Promise<boolean> {
+  if (!platforms.length) return false
   let permissionMissing = false
-  await createTaskTabs(runtime.task.targets, {
+  await createTaskTabs(platforms, {
     windowId,
-    beforeOpen: platformId => reportStatus(runtime, platformId, "opening", { message: "正在打开编辑页" }),
+    beforeOpen: async platformId => {
+      traceStatus(runtime.task, platformId, "opening", { message: "正在打开编辑页" })
+      if (runtime.postEvent) {
+        try {
+          await runtime.postEvent({
+            protocolVersion: PROTOCOL_VERSION,
+            taskId: runtime.task.taskId,
+            platformId,
+            status: "opening",
+            message: "正在打开编辑页",
+            occurredAt: new Date().toISOString()
+          })
+        } catch (error) {
+          await writeLog("warn", platformId, `状态回传失败：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    },
     afterOpen: async (platformId, tab) => {
       if (tab.id !== undefined) {
         await attachPlatformTab(runtime.task.taskId, platformId, tab.id)
@@ -572,11 +601,36 @@ async function createPlatformTabs(runtime: RuntimeTask, windowId?: number): Prom
       // Only a click in an extension page can grant site access, so send the
       // user to the publish center, where the failed row offers 授权并重试.
       if (error instanceof PlatformPermissionError) permissionMissing = true
-      await reportStatus(runtime, platformId, "failed", { message: error instanceof PlatformPermissionError ? message : `打开编辑页失败：${message}` })
+      await reportStatus(
+        runtime,
+        platformId,
+        "failed",
+        { message: error instanceof PlatformPermissionError ? message : `打开编辑页失败：${message}` },
+        { pumpQueue: false }
+      )
       await writeLog("error", platformId, `打开编辑页失败：${message}`)
     }
   })
-  if (permissionMissing) await showPermissionPrompt(runtime, windowId)
+  return permissionMissing
+}
+
+async function pumpTaskQueue(runtime: RuntimeTask, windowId?: number): Promise<void> {
+  if (windowId !== undefined) taskWindowIds.set(runtime.task.taskId, windowId)
+  const targetWindowId = windowId ?? taskWindowIds.get(runtime.task.taskId)
+  let permissionMissing = false
+  while (true) {
+    let claimed: PlatformId[] = []
+    await mutateTaskSummary(runtime.task.taskId, summary => {
+      claimed = claimNextQueuedPlatforms(summary, DEFAULT_TASK_CONCURRENCY)
+    })
+    if (!claimed.length) break
+    if (await openClaimedPlatforms(runtime, claimed, targetWindowId)) permissionMissing = true
+  }
+  if (permissionMissing) await showPermissionPrompt(runtime, targetWindowId)
+}
+
+async function createPlatformTabs(runtime: RuntimeTask, windowId?: number): Promise<void> {
+  await pumpTaskQueue(runtime, windowId)
 }
 
 /**
