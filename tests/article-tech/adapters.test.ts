@@ -4,7 +4,7 @@ import { resolve } from "node:path"
 import { ARTICLE_TECH_ADAPTERS } from "~platforms/adapters/article-tech"
 import { FINAL_ACTION_PATTERN, findActionByText } from "~platforms/article-tech/editor"
 import { oschinaEditorRoute } from "~platforms/article-tech/oschina"
-import type { ArticleTechPlatformId } from "~platforms/article-tech/site"
+import { createTechArticleAdapter, setArticleTechTimings, type ArticleTechPlatformId } from "~platforms/article-tech/site"
 import { ARTICLE_TECH_PLATFORMS } from "~platforms/catalog/article-tech"
 import type { PublishAssetV1, PublishTaskV1 } from "~types/protocol"
 
@@ -186,6 +186,7 @@ describe("批 1a 技术社区文章 adapters", () => {
 
   afterEach(() => {
     controller.abort()
+    setArticleTechTimings(null)
     document.body.innerHTML = ""
     history.replaceState(null, "", "/")
     vi.restoreAllMocks()
@@ -297,5 +298,127 @@ describe("批 1a 技术社区文章 adapters", () => {
     expect(findActionByText(["写文章"])?.tagName).toBe("A")
     document.body.innerHTML = "<button>发布文章</button>"
     expect(findActionByText(["文章"])).toBeNull()
+  })
+
+  test("uploads images via paste in Markdown CodeMirror 5 editor, clears pre-pasted lines, and replaces asset tokens", async () => {
+    setArticleTechTimings({ image: 200, settle: 20 })
+    document.body.innerHTML = fixture("51cto-article")
+    const textarea = document.querySelector<HTMLTextAreaElement>(".CodeMirror textarea")!
+    const code = document.querySelector<HTMLElement>(".CodeMirror-code")!
+    let selectedAll = false
+    textarea.addEventListener("keydown", event => {
+      const keyEvent = event as KeyboardEvent
+      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) {
+        selectedAll = true
+      } else if (keyEvent.key === "Backspace" && selectedAll) {
+        code.textContent = ""
+        selectedAll = false
+      }
+    })
+    textarea.addEventListener("paste", event => {
+      const data = (event as unknown as TestClipboardEvent).clipboardData
+      if (data?.files.length) {
+        code.textContent = `${code.textContent ?? ""}\n![](https://s2.51cto.com/images/upload-1.png)`
+        selectedAll = false
+        event.preventDefault()
+        return
+      }
+      const text = data?.getData("text/plain") ?? ""
+      code.textContent = `${code.textContent ?? ""}${text}`
+      event.preventDefault()
+    })
+
+    const adapter = createTechArticleAdapter({
+      id: "51cto-article",
+      siteName: "51CTO",
+      titleSelectors: ["input[placeholder*='标题']"],
+      editors: [{ selector: ".CodeMirror", mode: "markdown" }],
+      pasteImages: true,
+      settingsHint: "提示"
+    })
+    const complete = vi.fn()
+    const skip = vi.fn()
+    const result = await adapter.prepareDraft({
+      task: makeTask("51cto-article"),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, skip, fail: vi.fn() }
+    })
+
+    expect(complete).toHaveBeenCalledOnce()
+    expect(skip).not.toHaveBeenCalled()
+    expect(code.textContent).toContain("![示意图](https://s2.51cto.com/images/upload-1.png)")
+    expect(code.textContent?.match(/upload-1\.png/g)).toHaveLength(1)
+    expect(code.textContent).not.toContain("【待插入图片")
+    expect(result.warnings.some(w => w.includes("未自动上传"))).toBe(false)
+  })
+
+  test("uploads images via toolbar file input in rich editor and bails out fast when unsupported", async () => {
+    setArticleTechTimings({ image: 150, settle: 20 })
+    document.body.innerHTML = `
+      <textarea placeholder="请输入标题"></textarea>
+      <div class="toolbar"><button type="button" aria-label="图片">图</button><input type="file" accept="image/*" style="display:none"></div>
+      <div class="ck-editor__editable" contenteditable="true"></div>`
+    const input = document.querySelector<HTMLInputElement>("input[type='file']")!
+    Object.defineProperty(input, "files", { configurable: true, writable: true, value: null })
+    const editor = document.querySelector<HTMLElement>(".ck-editor__editable")!
+    let selectedAll = false
+    editor.addEventListener("keydown", event => {
+      const keyEvent = event as KeyboardEvent
+      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) selectedAll = true
+      else if (keyEvent.key === "Backspace" && selectedAll) {
+        editor.innerHTML = ""
+        selectedAll = false
+      }
+    })
+    input.addEventListener("change", () => {
+      const img = document.createElement("img")
+      img.src = "https://cdn.sspai.com/uploaded-1.png"
+      editor.appendChild(img)
+    })
+
+    const adapter = createTechArticleAdapter({
+      id: "sspai-article",
+      siteName: "少数派",
+      titleSelectors: ["textarea[placeholder*='标题']"],
+      editors: [{ selector: ".ck-editor__editable[contenteditable='true']", mode: "rich" }],
+      imageInputs: [".toolbar input[type='file'][accept*='image']"],
+      settingsHint: "提示"
+    })
+    const complete = vi.fn()
+    await adapter.prepareDraft({
+      task: makeTask("sspai-article"),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    })
+
+    expect(complete).toHaveBeenCalledOnce()
+    expect(editor.querySelectorAll("img")).toHaveLength(1)
+    expect(editor.innerHTML).toContain("https://cdn.sspai.com/uploaded-1.png")
+
+    // Fast bailout check: unsupported paste with 2 images only waits once (150ms), not twice
+    document.body.innerHTML = `<input placeholder="请输入标题"><textarea placeholder="Markdown"></textarea>`
+    const baseTask = makeTask("volcengine-article")
+    const secondAsset: PublishAssetV1 = { id: "3".repeat(64), fileName: "正文图片-2.png", mimeType: "image/png", size: 3, sha256: "3".repeat(64) }
+    baseTask.assets.push(secondAsset)
+    baseTask.article.markdown += `\n![](wesight-asset://${secondAsset.id})`
+    baseTask.article.html += `<p><img src="wesight-asset://${secondAsset.id}"></p>`
+    const skip = vi.fn()
+    const failingAdapter = createTechArticleAdapter({
+      id: "volcengine-article",
+      siteName: "火山引擎",
+      titleSelectors: ["input[placeholder*='标题']"],
+      editors: [{ selector: "textarea[placeholder*='Markdown']", mode: "markdown" }],
+      pasteImages: true,
+      settingsHint: "提示"
+    })
+    const started = Date.now()
+    const failResult = await failingAdapter.prepareDraft({
+      task: baseTask,
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete: vi.fn(), skip, fail: vi.fn() }
+    })
+    expect(Date.now() - started).toBeLessThan(800)
+    expect(skip).toHaveBeenCalledTimes(2)
+    expect(failResult.warnings.filter(w => w.includes("未自动上传"))).toHaveLength(2)
   })
 })

@@ -115,9 +115,95 @@ function shows(display: HTMLElement, expected: string): boolean {
 function execCommand(element: HTMLElement, command: string, value?: string): boolean {
   try {
     const owner = element.ownerDocument
+    if (owner.activeElement !== element && !element.contains(owner.activeElement)) return false
     return typeof owner.execCommand === "function" && owner.execCommand(command, false, value)
   } catch {
     return false
+  }
+}
+
+function selectContents(element: HTMLElement): void {
+  const selection = element.ownerDocument.defaultView?.getSelection?.()
+  if (!selection) return
+  try {
+    const range = element.ownerDocument.createRange()
+    range.selectNodeContents(element)
+    selection.removeAllRanges()
+    selection.addRange(range)
+  } catch {
+    // Best effort; fallback selection events still fire.
+  }
+}
+
+function editorHasContent(editor: FoundEditor): boolean {
+  if (editor.kind === "textarea") return Boolean((editor.element as HTMLTextAreaElement).value.trim())
+  return Boolean(editor.display.querySelector("img, figure")) || Boolean((editor.display.textContent ?? "").trim())
+}
+
+/**
+ * Clears pre-pasted upload artifacts or existing draft text via editor-native
+ * commands so neither Markdown (CodeMirror 5/6, textarea) nor rich editors
+ * retain duplicate images when the final article body is inserted.
+ */
+export async function clearEditor(editor: FoundEditor, settleMs = 60): Promise<void> {
+  if (editor.kind === "textarea") {
+    fillTextControl(editor.element as HTMLTextAreaElement, "")
+    return
+  }
+  if (editor.element.ownerDocument !== document) {
+    editor.element.innerHTML = ""
+    return
+  }
+  const view = editor.element.ownerDocument.defaultView as (Window & typeof globalThis) | null
+  const KeyboardConstructor = view?.KeyboardEvent ?? globalThis.KeyboardEvent
+  const InputConstructor = view?.InputEvent ?? globalThis.InputEvent
+  const isMac = /mac|iphone|ipad|ipod/i.test(navigator.platform)
+  const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
+
+  for (let attempt = 0; attempt < 2 && editorHasContent(editor); attempt++) {
+    editor.element.focus()
+    if (editor.kind !== "codemirror5") {
+      selectContents(editor.element)
+      execCommand(editor.element, "selectAll")
+    }
+    if (typeof KeyboardConstructor !== "undefined") {
+      editor.element.dispatchEvent(new KeyboardConstructor("keydown", {
+        key: "a",
+        code: "KeyA",
+        keyCode: 65,
+        which: 65,
+        metaKey: isMac,
+        ctrlKey: !isMac,
+        bubbles: true,
+        cancelable: true
+      } as KeyboardEventInit))
+    }
+    editor.element.ownerDocument.dispatchEvent(new Event("selectionchange"))
+    await sleep(settleMs)
+
+    const deleted = editor.kind !== "codemirror5" && execCommand(editor.element, "delete")
+    if (!deleted || editorHasContent(editor)) {
+      if (typeof KeyboardConstructor !== "undefined") {
+        for (const type of ["keydown", "keyup"]) {
+          editor.element.dispatchEvent(new KeyboardConstructor(type, {
+            key: "Backspace",
+            code: "Backspace",
+            keyCode: 8,
+            which: 8,
+            bubbles: true,
+            cancelable: true
+          } as KeyboardEventInit))
+        }
+      }
+      if (typeof InputConstructor !== "undefined") {
+        editor.element.dispatchEvent(new InputConstructor("beforeinput", {
+          inputType: "deleteContentBackward",
+          bubbles: true,
+          cancelable: true
+        }))
+      }
+    }
+    await sleep(settleMs)
   }
 }
 

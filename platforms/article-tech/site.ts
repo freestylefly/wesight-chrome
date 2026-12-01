@@ -5,13 +5,16 @@ import { PlatformPageChangedError, type AccountDetection, type PlatformAdapter, 
 import type { PublishAssetV1 } from "~types/protocol"
 
 import {
+  clearEditor,
+  FINAL_ACTION_PATTERN,
   fillMarkdownEditor,
   fillRichEditor,
   fillTitleControl,
   findActionByText,
   findEditor,
   waitForEditor,
-  type EditorCandidate
+  type EditorCandidate,
+  type FoundEditor
 } from "~platforms/article-tech/editor"
 
 export type ArticleTechPlatformId = (typeof ARTICLE_TECH_PLATFORMS)[number]["id"]
@@ -25,6 +28,14 @@ export interface TechArticleSite {
   editors: readonly EditorCandidate[]
   /** A plain text input that takes comma-separated tags on the editor page itself. */
   tagInputSelectors?: readonly string[]
+  /** File inputs owned by the editor's image tool; scoped so cover inputs never match. */
+  imageInputs?: readonly string[]
+  /** Toolbar buttons that reveal `imageInputs` when they are created lazily. */
+  imageTriggers?: readonly string[]
+  /** The editor uploads image files pasted into the body. */
+  pasteImages?: boolean
+  /** Site-driven image upload for editors whose image tool uses a custom dialog. */
+  uploadImage?: (file: File, editor: FoundEditor) => Promise<boolean>
   /** Login pages that do not match the generic login/passport URL heuristic. */
   loginUrlPattern?: RegExp
   /** Hostnames that only serve login pages. */
@@ -47,6 +58,189 @@ export interface TechArticleSite {
 
 const TITLE_WAIT_MS = 20_000
 const QUICK_WAIT_MS = 1_500
+const DEFAULT_IMAGE_TIMEOUT_MS = 15_000
+const DEFAULT_SETTLE_MS = 60
+
+let imageTimeoutMs = DEFAULT_IMAGE_TIMEOUT_MS
+let settleMs = DEFAULT_SETTLE_MS
+
+/** Test hook: shorten image upload and clear-editor waits; `null` restores defaults. */
+export function setArticleTechTimings(value: { image: number; settle: number } | null): void {
+  imageTimeoutMs = value?.image ?? DEFAULT_IMAGE_TIMEOUT_MS
+  settleMs = value?.settle ?? DEFAULT_SETTLE_MS
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => window.setTimeout(resolve, ms))
+}
+
+async function waitFor<T>(probe: () => T | null | undefined, timeoutMs: number, interval = 200): Promise<T | null> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = probe()
+    if (value) return value
+    if (Date.now() >= deadline) return null
+    await sleep(interval)
+  }
+}
+
+function isHidden(element: Element): boolean {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if (!(current instanceof HTMLElement)) continue
+    if (current.hidden || current.getAttribute("aria-hidden") === "true") return true
+    const display = current.style.display.trim().toLowerCase()
+    const visibility = current.style.visibility.trim().toLowerCase()
+    if (display === "none" || visibility === "hidden") return true
+  }
+  return false
+}
+
+function safeClick(element: HTMLElement | null): boolean {
+  if (!element || isHidden(element)) return false
+  const text = `${element.textContent ?? ""} ${element.getAttribute("aria-label") ?? ""} ${element.getAttribute("title") ?? ""}`.trim()
+  if (FINAL_ACTION_PATTERN.test(text)) return false
+  element.click()
+  return true
+}
+
+function findFileInput(selectors: readonly string[]): HTMLInputElement | null {
+  for (const selector of selectors) {
+    let candidates: HTMLInputElement[]
+    try {
+      candidates = Array.from(document.querySelectorAll<HTMLInputElement>(selector))
+    } catch {
+      continue
+    }
+    const found = candidates.find(input => input instanceof HTMLInputElement && input.type === "file" && !input.disabled)
+    if (found) return found
+  }
+  return null
+}
+
+function findVisibleControl(selectors: readonly string[]): HTMLElement | null {
+  for (const selector of selectors) {
+    let candidates: HTMLElement[]
+    try {
+      candidates = Array.from(document.querySelectorAll<HTMLElement>(selector))
+    } catch {
+      continue
+    }
+    const found = candidates.find(element => !isHidden(element))
+    if (found) return found
+  }
+  return null
+}
+
+function dataUrlToFile(dataUrl: string, asset: PublishAssetV1): File {
+  const [header, payload = ""] = dataUrl.split(",", 2)
+  const binary = (header ?? "").includes(";base64") ? atob(payload) : decodeURIComponent(payload)
+  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
+  return new File([bytes], asset.fileName, { type: asset.mimeType })
+}
+
+function normalizeImageUrl(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  if (/^\/\/[a-z0-9.-]+\.[a-z]{2,}\//i.test(trimmed)) return `https:${trimmed}`
+  return null
+}
+
+function markdownImageUrls(text: string): string[] {
+  const urls: string[] = []
+  const patterns = [
+    /!\[[^\]]*\]\(\s*<?((?:https?:)?\/\/[^\s)>'"]+)/gi,
+    /<img\b[^>]*\bsrc=["']((?:https?:)?\/\/[^"']+)["']/gi
+  ]
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const normalized = match[1] ? normalizeImageUrl(match[1]) : null
+      if (normalized) urls.push(normalized)
+    }
+  }
+  return urls
+}
+
+function snapshotEditorImages(editor: FoundEditor): Set<string> {
+  const urls = new Set<string>()
+  const roots: ParentNode[] = editor.element.ownerDocument === document
+    ? [document]
+    : [document, editor.element.ownerDocument]
+  for (const root of roots) {
+    for (const img of Array.from(root.querySelectorAll<HTMLImageElement>("img"))) {
+      const url = normalizeImageUrl(img.currentSrc || img.src || img.getAttribute("src") || "")
+      if (url) urls.add(url)
+    }
+  }
+  if (editor.mode === "markdown") {
+    const raw = editor.display instanceof HTMLTextAreaElement
+      ? editor.display.value
+      : editor.display.textContent ?? ""
+    for (const url of markdownImageUrls(raw)) urls.add(url)
+  }
+  return urls
+}
+
+async function waitForNewEditorImage(editor: FoundEditor, previous: ReadonlySet<string>): Promise<string | null> {
+  return waitFor(() => {
+    for (const url of snapshotEditorImages(editor)) {
+      if (!previous.has(url)) return url
+    }
+    return null
+  }, imageTimeoutMs, 200)
+}
+
+function dispatchImagePaste(element: HTMLElement, file: File): boolean {
+  const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
+  const ClipboardConstructor = view?.ClipboardEvent ?? globalThis.ClipboardEvent
+  if (typeof ClipboardConstructor === "undefined" || typeof DataTransfer === "undefined") return false
+  const transfer = new DataTransfer()
+  transfer.items.add(file)
+  element.dispatchEvent(new ClipboardConstructor("paste", { bubbles: true, cancelable: true, clipboardData: transfer }))
+  return true
+}
+
+async function uploadEditorImage(
+  site: TechArticleSite,
+  editor: FoundEditor,
+  context: PrepareDraftContext,
+  asset: PublishAssetV1
+): Promise<string | null> {
+  if (site.uploadImage) {
+    const previous = snapshotEditorImages(editor)
+    const file = dataUrlToFile(await context.getAssetData(asset), asset)
+    if (await site.uploadImage(file, editor)) {
+      const url = await waitForNewEditorImage(editor, previous)
+      if (url) return url
+    }
+  }
+  if (site.imageInputs?.length) {
+    let input = findFileInput(site.imageInputs)
+    if (!input && site.imageTriggers?.length) {
+      if (safeClick(findVisibleControl(site.imageTriggers))) {
+        input = await waitFor(() => findFileInput(site.imageInputs!), Math.min(3_000, imageTimeoutMs), 150)
+      }
+    }
+    if (input) {
+      const previous = snapshotEditorImages(editor)
+      const transfer = new DataTransfer()
+      transfer.items.add(dataUrlToFile(await context.getAssetData(asset), asset))
+      input.files = transfer.files
+      input.dispatchEvent(new Event("change", { bubbles: true }))
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      const url = await waitForNewEditorImage(editor, previous)
+      if (url) return url
+    }
+  }
+  if (site.pasteImages) {
+    const previous = snapshotEditorImages(editor)
+    const file = dataUrlToFile(await context.getAssetData(asset), asset)
+    editor.element.focus()
+    if (dispatchImagePaste(editor.element, file)) {
+      return waitForNewEditorImage(editor, previous)
+    }
+  }
+  return null
+}
 
 function loggedOut(site: TechArticleSite): boolean {
   if (loginPageDetected()) return true
@@ -129,12 +323,44 @@ export function createTechArticleAdapter(site: TechArticleSite): PlatformAdapter
     const editor = await waitForEditor(site.editors)
     if (!editor) throw new PlatformPageChangedError(config.label, "正文编辑器")
 
-    const article = prepareArticle(context, new Map(), config.titleLimit, config.shortLabel)
-    const warnings = [...article.warnings]
     const images = referencedAssets(context)
-    const body = replaceImages(article.markdown, article.html, images)
-    for (const asset of images) {
-      context.uploadProgress?.skip?.(asset)
+    const urls = new Map<string, string>()
+    const missing: PublishAssetV1[] = []
+    const supportsUpload = Boolean(site.uploadImage || site.imageInputs?.length || site.pasteImages)
+
+    if (images.length && supportsUpload) {
+      context.reportProgress?.(`正在通过${site.siteName}编辑器上传图片`)
+      for (const asset of images) {
+        let url: string | null = null
+        if (site.uploadImage || urls.size > 0 || missing.length === 0) {
+          try {
+            url = await uploadEditorImage(site, editor, context, asset)
+          } catch {
+            url = null
+          }
+        }
+        if (url) {
+          urls.set(asset.id, url)
+          context.uploadProgress?.complete(asset)
+        } else {
+          missing.push(asset)
+          context.uploadProgress?.skip?.(asset)
+        }
+      }
+      if (urls.size > 0) {
+        await clearEditor(editor, settleMs)
+      }
+    } else {
+      for (const asset of images) {
+        missing.push(asset)
+        context.uploadProgress?.skip?.(asset)
+      }
+    }
+
+    const article = prepareArticle(context, urls, config.titleLimit, config.shortLabel)
+    const warnings = [...article.warnings]
+    const body = replaceImages(article.markdown, article.html, missing)
+    for (const asset of missing) {
       warnings.push(`图片“${asset.fileName}”未自动上传，正文中已留下“${assetPlaceholder(asset)}”，请用${site.siteName}编辑器插入图片后再发布`)
     }
 
