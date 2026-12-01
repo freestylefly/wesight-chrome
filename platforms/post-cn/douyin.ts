@@ -1,6 +1,6 @@
 import { createPostCnAdapter, IMAGE_INPUTS } from "~platforms/post-cn/common"
 
-/** douyin-post. Selectors are unverified until checked on the live page; see the batch hand-over note. */
+/** douyin-post. Verified against creator.douyin.com/creator-micro/content/post/image. */
 export const douyinPostAdapter = createPostCnAdapter({
   id: "douyin-post",
   name: "抖音图文",
@@ -9,6 +9,14 @@ export const douyinPostAdapter = createPostCnAdapter({
   imagesFirst: true,
   requiresImages: true,
   imageInput: IMAGE_INPUTS,
+  dropZone: [
+    "[class*='phone-screen'] > [class*='container'] > [class*='container']",
+    "[class*='phone-screen'] > div > div",
+    "[class*='phone-screen'] [class*='container']",
+    "[class*='content-right'] [class*='container']"
+  ],
+  dropZoneText: /拖入此区域|拖拽图片/,
+  dropImages: true,
   pasteImages: true,
   editor: [
     "[contenteditable='true'][data-placeholder*='作品描述']",
