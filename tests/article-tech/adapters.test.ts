@@ -512,4 +512,54 @@ describe("批 1a 技术社区文章 adapters", () => {
     expect(textarea.value.match(/mavon-1\.png/g)).toHaveLength(1)
     expect(result.warnings.some(w => w.includes("未自动上传"))).toBe(false)
   })
+
+  test("Aliyun ignores transient img.alicdn.com/imgextra placeholder and waits for real ucc.alicdn.com URL", async () => {
+    setArticleTechTimings({ image: 500, settle: 20 })
+    document.body.innerHTML = `
+      <input placeholder="请输入标题">
+      <textarea class="textarea"></textarea>`
+    const textarea = document.querySelector<HTMLTextAreaElement>("textarea.textarea")!
+    textarea.addEventListener("paste", event => {
+      const data = (event as unknown as TestClipboardEvent).clipboardData
+      if (!data?.files.length) return
+      event.preventDefault()
+      textarea.value = "![](https://img.alicdn.com/imgextra/i2/O1CN01175GA423RTFze81HN_!!6000000007252-2-tps-512-383.png)"
+      window.setTimeout(() => {
+        textarea.value = "![](https://ucc.alicdn.com/pic/developer-ecology/real-1.png)"
+      }, 60)
+    })
+
+    const complete = vi.fn()
+    await ARTICLE_TECH_ADAPTERS["aliyun-article"].prepareDraft({
+      task: makeTask("aliyun-article"),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    })
+
+    expect(complete).toHaveBeenCalledOnce()
+    expect(textarea.value).toContain("https://ucc.alicdn.com/pic/developer-ecology/real-1.png")
+    expect(textarea.value).not.toContain("img.alicdn.com/imgextra")
+  })
+
+  test("Jianshu waits asynchronously for 新建文章 when SPA hydrates after QUICK_WAIT_MS", async () => {
+    document.body.innerHTML = "<div id='root'></div>"
+    window.setTimeout(() => {
+      const root = document.getElementById("root")!
+      root.innerHTML = `<button class="new-note">新建文章</button><div class="note-editor"></div>`
+      root.querySelector(".new-note")!.addEventListener("click", () => {
+        root.querySelector(".note-editor")!.innerHTML = `
+          <input value="无标题文章">
+          <div class="kalamu-area" contenteditable="true"></div>`
+      })
+    }, 1_650)
+
+    const result = await ARTICLE_TECH_ADAPTERS["jianshu-article"].prepareDraft({
+      task: makeTask("jianshu-article"),
+      getAssetData: async () => "data:image/png;base64,AQID"
+    })
+
+    expect(document.querySelector<HTMLInputElement>(".note-editor input")!.value).toBe(TITLE)
+    expect(document.querySelector(".kalamu-area")!.textContent).toContain("小标题")
+    expect(result.draftUrl).toBe(location.href)
+  }, 10_000)
 })

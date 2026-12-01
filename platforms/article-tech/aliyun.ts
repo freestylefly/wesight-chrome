@@ -15,6 +15,9 @@ export const aliyunArticleAdapter = createTechArticleAdapter({
     { selector: "textarea", mode: "markdown" }
   ],
   pasteImages: true,
+  // Ignore mditor's transient loading/placeholder icon on img.alicdn.com/imgextra/*-tps-*.png
+  // so upload polling waits for the real uploaded CDN URL (e.g. ucc.alicdn.com).
+  uploadedImageFilter: url => !/img\.alicdn\.com\/imgextra\//i.test(url) && !/-tps-\d+-\d+\./i.test(url),
   loginHosts: ["account.aliyun.com", "signin.aliyun.com", "passport.aliyun.com"],
   settingsHint: "分类、标签、摘要与封面请在阿里云开发者社区发布设置中确认"
 })
