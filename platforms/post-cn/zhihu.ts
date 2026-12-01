@@ -1,11 +1,11 @@
 import { createPostCnAdapter, IMAGE_INPUTS } from "~platforms/post-cn/common"
 
-/** zhihu-post. Selectors are unverified until checked on the live page; see the batch hand-over note. */
+/** zhihu-post. Verified against www.zhihu.com/follow inline pin composer. */
 export const zhihuPostAdapter = createPostCnAdapter({
   id: "zhihu-post",
   name: "知乎想法",
   site: "知乎",
-  composerLabels: ["写想法", "发想法", "想法"],
+  composerLabels: ["发想法", "写想法", "想法"],
   editor: [
     "[role='dialog'] [contenteditable='true'][role='textbox']",
     "[role='dialog'] [contenteditable='true']",
@@ -17,13 +17,22 @@ export const zhihuPostAdapter = createPostCnAdapter({
   ],
   title: [
     "[role='dialog'] input[placeholder*='标题']",
-    "input[placeholder='标题']",
     "textarea[placeholder='标题']",
+    "input[placeholder='标题']",
     "input[placeholder*='添加标题']",
     "input[placeholder*='标题']"
   ],
   titleLimit: 50,
-  imageInput: ["[role='dialog'] input[type='file'][accept*='image']", ...IMAGE_INPUTS],
+  imageInput: [
+    ".InputLike.Editable input[type='file'][accept*='image']",
+    "[role='dialog'] input[type='file'][accept*='image']",
+    ...IMAGE_INPUTS
+  ],
+  dropZone: [
+    ".Dropzone.Editable-content",
+    "[role='dialog'] .Dropzone"
+  ],
+  dropImages: true,
   pasteImages: true,
   topics: "none",
   loginText: /(?:验证码登录|密码登录|扫码登录|登录知乎)/,
