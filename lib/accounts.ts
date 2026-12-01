@@ -1,4 +1,4 @@
-import type { AccountRecord } from "~lib/storage"
+import type { AccountRecord, AccountStateMap } from "~lib/storage"
 import type { ArticlePlatformId, PlatformId } from "~types/protocol"
 import { readAccountPage } from "~lib/account-page"
 import { findPlatformDefinition, type PlatformDefinition } from "~platforms/catalog"
@@ -9,6 +9,21 @@ import { probeCode, recordDiagnostic, sanitizeUrl, type ProbeMethod, type ProbeT
 type JsonResponse = { status: number; body: unknown; url: string }
 type Getter = (url: string) => Promise<JsonResponse>
 type Probe = (get: Getter) => Promise<AccountRecord>
+
+/**
+ * Store a probe result for the platform and every platform sharing its account.
+ * Site access is granted per platform: B站动态 may still lack t.bilibili.com while
+ * B站专栏 is signed in, so a peer never takes or clears a "permission missing" state.
+ */
+export function assignAccount(accounts: AccountStateMap, platformId: PlatformId, account: AccountRecord): void {
+  for (const id of accountPlatformIds(platformId)) {
+    if (id !== platformId && (account.state === "permission_missing" || accounts[id].state === "permission_missing")) continue
+    const previousTime = Date.parse(accounts[id].checkedAt ?? "")
+    const checkedTime = Date.parse(account.checkedAt ?? "")
+    if (Number.isFinite(previousTime) && Number.isFinite(checkedTime) && previousTime > checkedTime) continue
+    accounts[id] = account
+  }
+}
 
 const PROBE_TIMEOUT_MS = 8_000
 const SESSION_PROBE_INTERVAL_MS = 300

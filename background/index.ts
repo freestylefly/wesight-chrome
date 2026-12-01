@@ -2,7 +2,7 @@ import { xPublicScriptUrl } from "~lib/x-article-api"
 import { normalizeDraft } from "~lib/article-preparation"
 import { completeWeSightLogin, loginPending, publishAuthState, signOutWeSight, startWeSightLogin, verifyCloudIdentity } from "~lib/cloud-auth"
 import type { WeSightAuthState } from "~types/auth"
-import { probeAccount, probeAccountDetailed } from "~lib/accounts"
+import { assignAccount, probeAccount, probeAccountDetailed } from "~lib/accounts"
 import {
   appendEvents,
   clearEvents,
@@ -158,15 +158,6 @@ function editorRedirectRepeated(taskId: string, platformId: PlatformId, url: str
   const count = previous?.url === url ? previous.count + 1 : 1
   editorRedirects.set(key, { url, count })
   return count > EDITOR_REDIRECT_LIMIT
-}
-
-function assignAccount(accounts: AccountStateMap, platformId: PlatformId, account: AccountRecord): void {
-  for (const id of accountPlatformIds(platformId)) {
-    const previousTime = Date.parse(accounts[id].checkedAt ?? "")
-    const checkedTime = Date.parse(account.checkedAt ?? "")
-    if (Number.isFinite(previousTime) && Number.isFinite(checkedTime) && previousTime > checkedTime) continue
-    accounts[id] = account
-  }
 }
 
 const platformLoginMonitor = new PlatformLoginMonitor(async (platformId, account: AccountRecord) => {

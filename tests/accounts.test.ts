@@ -1,4 +1,6 @@
-import { parse51ctoAccount, parseWeiboAccount, probeAccount } from "~lib/accounts"
+import { assignAccount, parse51ctoAccount, parseWeiboAccount, probeAccount } from "~lib/accounts"
+import type { AccountStateMap } from "~lib/storage"
+import { PLATFORM_IDS } from "~types/protocol"
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status })
 const query = vi.fn()
@@ -420,5 +422,33 @@ describe("Weibo bootstrap formats", () => {
     expect(parseWeiboAccount(`<script>$CONFIG['uid']='123456';$CONFIG['nick']='旧账号';throw Error('never run')</script>`)).toEqual({ state: "logged_in", name: "旧账号" })
     expect(parseWeiboAccount(`<script>window.$CONFIG={user:runCode()};</script>`)).toEqual({ state: "unknown" })
     expect(parseWeiboAccount(`<script>$CONFIG['uid']=0;</script>`)).toEqual({ state: "unknown" })
+  })
+})
+
+describe("assignAccount", () => {
+  const blank = () => Object.fromEntries(PLATFORM_IDS.map(id => [id, { state: "unknown" }])) as AccountStateMap
+
+  it("does not copy a peer's sign-in onto a platform still missing site access", () => {
+    const accounts = blank()
+    assignAccount(accounts, "bilibili-post", { state: "permission_missing", checkedAt: "2026-12-01T00:00:00Z" })
+    assignAccount(accounts, "bilibili-article", { state: "login_required", checkedAt: "2026-12-01T00:00:01Z" })
+    expect(accounts["bilibili-post"].state).toBe("permission_missing")
+    expect(accounts["bilibili-article"].state).toBe("login_required")
+  })
+
+  it("keeps a missing grant on its own platform only", () => {
+    const accounts = blank()
+    assignAccount(accounts, "bilibili-article", { state: "logged_in", name: "a", checkedAt: "2026-12-01T00:00:00Z" })
+    assignAccount(accounts, "bilibili-post", { state: "permission_missing", checkedAt: "2026-12-01T00:00:01Z" })
+    expect(accounts["bilibili-article"].state).toBe("logged_in")
+    expect(accounts["bilibili-post"].state).toBe("permission_missing")
+  })
+
+  it("clears the missing grant once the platform's own probe succeeds and still shares sign-ins", () => {
+    const accounts = blank()
+    assignAccount(accounts, "bilibili-post", { state: "permission_missing", checkedAt: "2026-12-01T00:00:00Z" })
+    assignAccount(accounts, "bilibili-post", { state: "logged_in", name: "a", checkedAt: "2026-12-01T00:00:01Z" })
+    expect(accounts["bilibili-post"].state).toBe("logged_in")
+    expect(accounts["bilibili-article"].state).toBe("logged_in")
   })
 })
