@@ -334,6 +334,67 @@ describe("article-media adapters", () => {
     expect(editor.innerHTML).not.toContain("旧内容")
   })
 
+  test("clears pre-pasted upload images before pasting final HTML so images are not duplicated", async () => {
+    document.body.innerHTML = fixture("smzdm")
+    const editor = document.querySelector<HTMLElement>("[contenteditable='true']")!
+    let selectedAll = false
+    let uploaded = 0
+    editor.addEventListener("keydown", event => {
+      const keyEvent = event as KeyboardEvent
+      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) {
+        selectedAll = true
+        event.preventDefault()
+      } else if (keyEvent.key === "Backspace" && selectedAll) {
+        editor.innerHTML = ""
+        selectedAll = false
+        event.preventDefault()
+      }
+    })
+    editor.addEventListener("paste", event => {
+      const data = (event as unknown as TestClipboardEvent).clipboardData
+      if (data?.files.length) {
+        event.preventDefault()
+        const figure = document.createElement("figure")
+        const img = document.createElement("img")
+        img.src = `https://img.smzdm.com/upload-${++uploaded}.png`
+        figure.appendChild(img)
+        editor.appendChild(figure)
+        selectedAll = false
+        return
+      }
+      const html = data?.getData("text/html") ?? ""
+      if (!html) return
+      event.preventDefault()
+      // Simulates an editor that appends HTML at the cursor when not cleared first.
+      editor.insertAdjacentHTML("beforeend", html)
+    })
+
+    await ARTICLE_MEDIA_ADAPTERS["smzdm-article"].prepareDraft(makeContext(makeTask({ images: 2 })))
+
+    const images = Array.from(editor.querySelectorAll("img")).map(img => img.src)
+    expect(images).toEqual(["https://img.smzdm.com/upload-1.png", "https://img.smzdm.com/upload-2.png"])
+    expect(editor.textContent).toContain(BODY_TEXT)
+  })
+
+  test("waits for an async paste handler without duplicating content via innerHTML fallback", async () => {
+    setArticleMediaTimings({ image: 200, paste: 250 })
+    document.body.innerHTML = fixture("dongchedi")
+    const editor = document.querySelector<HTMLElement>(".ProseMirror")!
+    editor.addEventListener("paste", event => {
+      const html = (event as unknown as TestClipboardEvent).clipboardData?.getData("text/html") ?? ""
+      if (!html) return
+      event.preventDefault()
+      window.setTimeout(() => {
+        editor.insertAdjacentHTML("beforeend", `<section data-async-paste="1">${html}</section>`)
+      }, 60)
+    })
+
+    await ARTICLE_MEDIA_ADAPTERS["dongchedi-article"].prepareDraft(makeContext(makeTask()))
+
+    expect(editor.querySelectorAll("[data-async-paste='1']")).toHaveLength(1)
+    expect(editor.textContent?.split(BODY_TEXT).length).toBe(2)
+  })
+
   test("does not mention 原创 when the article is not original", async () => {
     document.body.innerHTML = fixture("sohu")
     const result = await ARTICLE_MEDIA_ADAPTERS["sohu-article"].prepareDraft(makeContext(makeTask({ original: false, tags: [] })))

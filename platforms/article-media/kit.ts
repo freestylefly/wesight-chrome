@@ -74,7 +74,7 @@ export interface ArticleEditorSpec {
 export const FINAL_ACTION_PATTERN = /发布|发表|提交|群发|投稿|定时/
 
 const DEFAULT_IMAGE_TIMEOUT_MS = 15_000
-const DEFAULT_PASTE_SETTLE_MS = 800
+const DEFAULT_PASTE_SETTLE_MS = 2_000
 
 let imageTimeoutMs = DEFAULT_IMAGE_TIMEOUT_MS
 let pasteSettleMs = DEFAULT_PASTE_SETTLE_MS
@@ -193,14 +193,94 @@ function dispatchInput(element: HTMLElement): void {
   element.dispatchEvent(new EventConstructor("change", { bubbles: true }))
 }
 
-function dispatchPaste(element: HTMLElement, fill: (transfer: DataTransfer) => void): boolean {
+function dispatchPaste(element: HTMLElement, fill: (transfer: DataTransfer) => void): { dispatched: boolean; prevented: boolean } {
   const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
   const ClipboardConstructor = view?.ClipboardEvent ?? globalThis.ClipboardEvent
-  if (typeof ClipboardConstructor === "undefined" || typeof DataTransfer === "undefined") return false
+  if (typeof ClipboardConstructor === "undefined" || typeof DataTransfer === "undefined") {
+    return { dispatched: false, prevented: false }
+  }
   const transfer = new DataTransfer()
   fill(transfer)
-  element.dispatchEvent(new ClipboardConstructor("paste", { bubbles: true, cancelable: true, clipboardData: transfer }))
-  return true
+  const event = new ClipboardConstructor("paste", { bubbles: true, cancelable: true, clipboardData: transfer })
+  const notPrevented = element.dispatchEvent(event)
+  return { dispatched: true, prevented: !notPrevented || event.defaultPrevented }
+}
+
+function editorHasContent(element: HTMLElement): boolean {
+  return Boolean(element.querySelector("img, figure")) || Boolean((element.textContent ?? "").trim())
+}
+
+function execEditorCommand(element: HTMLElement, command: string): boolean {
+  try {
+    const owner = element.ownerDocument
+    if (owner.activeElement !== element && !element.contains(owner.activeElement)) return false
+    return typeof owner.execCommand === "function" && owner.execCommand(command, false)
+  } catch {
+    return false
+  }
+}
+
+function selectAllInEditor(element: HTMLElement): void {
+  const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
+  const KeyboardConstructor = view?.KeyboardEvent ?? globalThis.KeyboardEvent
+  const isMac = /mac|iphone|ipad|ipod/i.test(navigator.platform)
+  element.focus()
+  selectContents(element)
+  execEditorCommand(element, "selectAll")
+  if (typeof KeyboardConstructor !== "undefined") {
+    element.dispatchEvent(new KeyboardConstructor("keydown", {
+      key: "a",
+      code: "KeyA",
+      keyCode: 65,
+      which: 65,
+      metaKey: isMac,
+      ctrlKey: !isMac,
+      bubbles: true,
+      cancelable: true
+    } as KeyboardEventInit))
+  }
+  element.ownerDocument.dispatchEvent(new Event("selectionchange"))
+}
+
+function dispatchDeleteKeys(element: HTMLElement): void {
+  const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
+  const KeyboardConstructor = view?.KeyboardEvent ?? globalThis.KeyboardEvent
+  if (typeof KeyboardConstructor !== "undefined") {
+    for (const type of ["keydown", "keyup"]) {
+      element.dispatchEvent(new KeyboardConstructor(type, {
+        key: "Backspace",
+        code: "Backspace",
+        keyCode: 8,
+        which: 8,
+        bubbles: true,
+        cancelable: true
+      } as KeyboardEventInit))
+    }
+  }
+  const InputConstructor = view?.InputEvent ?? globalThis.InputEvent
+  if (typeof InputConstructor !== "undefined") {
+    element.dispatchEvent(new InputConstructor("beforeinput", {
+      inputType: "deleteContentBackward",
+      bubbles: true,
+      cancelable: true
+    }))
+  }
+}
+
+/**
+ * Clears pre-pasted upload images and any restored draft through editor-native
+ * selection + delete events so ProseMirror, Slate, Quill, DraftJS and CKEditor
+ * keep their internal document model in sync without leaving duplicate nodes.
+ */
+async function clearRichBody(element: HTMLElement): Promise<void> {
+  const settle = Math.min(80, pasteSettleMs)
+  for (let attempt = 0; attempt < 2 && editorHasContent(element); attempt++) {
+    selectAllInEditor(element)
+    await sleep(settle)
+    const deleted = execEditorCommand(element, "delete")
+    if (!deleted || editorHasContent(element)) dispatchDeleteKeys(element)
+    await sleep(settle)
+  }
 }
 
 function textProbe(html: string, fallback: string): string {
@@ -209,24 +289,39 @@ function textProbe(html: string, fallback: string): string {
 }
 
 /**
- * Replaces the editor contents with HTML. Same-document editors get the HTML
- * through their own paste handler first (which keeps their document model in
- * sync); some handlers finish asynchronously, so wait briefly before falling
- * back to a direct DOM write to avoid inserting the body twice. UEditor iframe
- * bodies keep their model in the DOM and are written directly.
+ * Replaces the editor contents with HTML. Same-document editors are cleared
+ * first (removing pre-pasted upload images or restored drafts), then receive
+ * the HTML through their own paste handler (which keeps their document model in
+ * sync); some handlers finish asynchronously, so wait before falling back to a
+ * direct DOM write to avoid inserting the body twice. UEditor iframe bodies
+ * keep their model in the DOM and are written directly.
  */
 export async function fillRichBody(element: HTMLElement, html: string, textFallback: string): Promise<void> {
   const safeHtml = sanitizePlatformHtml(html)
   const probe = textProbe(safeHtml, textFallback)
-  const filled = () => Boolean(probe) && (element.textContent ?? "").replace(/\s+/g, "").includes(probe)
+  const expectedImages = (safeHtml.match(/<img\b/gi) ?? []).length
+  const filled = () => probe
+    ? (element.textContent ?? "").replace(/\s+/g, "").includes(probe)
+    : expectedImages > 0 && element.querySelectorAll("img").length >= expectedImages
   element.focus()
   if (element.ownerDocument === document) {
-    selectContents(element)
+    if (editorHasContent(element)) {
+      await clearRichBody(element)
+    }
+    if (editorHasContent(element)) {
+      selectAllInEditor(element)
+      await sleep(Math.min(80, pasteSettleMs))
+    } else {
+      element.focus()
+    }
     const pasted = dispatchPaste(element, transfer => {
       transfer.setData("text/html", safeHtml)
       transfer.setData("text/plain", platformPlainText(safeHtml) || textFallback)
     })
-    if (pasted) await waitFor(() => filled() || null, pasteSettleMs, 100)
+    if (pasted.dispatched) {
+      const waitMs = pasted.prevented ? pasteSettleMs : Math.min(300, pasteSettleMs)
+      await waitFor(() => filled() || null, waitMs, 100)
+    }
   }
   if (!filled()) element.innerHTML = safeHtml
   dispatchInput(element)
@@ -295,8 +390,9 @@ async function uploadThroughEditor(
   if (spec.imageInputs?.length) {
     let input = first<HTMLInputElement>(spec.imageInputs)
     if (!input && spec.imageTriggers?.length) {
-      safeClick(first<HTMLElement>(spec.imageTriggers))
-      input = await waitFor(() => first<HTMLInputElement>(spec.imageInputs!), 3_000, 150)
+      if (safeClick(first<HTMLElement>(spec.imageTriggers))) {
+        input = await waitFor(() => first<HTMLInputElement>(spec.imageInputs!), 3_000, 150)
+      }
     }
     if (input) {
       const previous = snapshotImages(editor)
@@ -314,7 +410,7 @@ async function uploadThroughEditor(
     const file = dataUrlToFile(await context.getAssetData(asset), asset)
     editor.focus()
     const pasted = dispatchPaste(editor, transfer => transfer.items.add(file))
-    if (pasted) return waitForNewImage(editor, previous)
+    if (pasted.dispatched) return waitForNewImage(editor, previous)
   }
   return null
 }
