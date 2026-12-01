@@ -555,6 +555,80 @@ describe("article-media adapters", () => {
     expect(result.warnings.join(" ")).not.toContain("未能通过")
     expect(clicked).not.toHaveBeenCalled()
   })
+
+  test("uploads 企鹅号 images with non-bubbling paste so parent listener does not duplicate images", async () => {
+    document.body.innerHTML = `
+      <div class="outer-wrapper">
+        <span class="omui-inputautogrowing__inner" contenteditable="true"></span>
+        <div class="ProseMirror ExEditor-basic" contenteditable="true"><img class="ProseMirror-separator" src=""></div>
+      </div>`
+    const outer = document.querySelector<HTMLElement>(".outer-wrapper")!
+    const editor = document.querySelector<HTMLElement>(".ExEditor-basic")!
+    const parentPaste = vi.fn()
+    outer.addEventListener("paste", parentPaste)
+    let selectedAll = false
+    let uploaded = 0
+    editor.addEventListener("keydown", event => {
+      const keyEvent = event as KeyboardEvent
+      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) selectedAll = true
+      else if (keyEvent.key === "Backspace" && selectedAll) {
+        editor.innerHTML = `<img class="ProseMirror-separator" src="">`
+        selectedAll = false
+      }
+    })
+    editor.addEventListener("paste", event => {
+      const data = (event as unknown as TestClipboardEvent).clipboardData
+      if (data?.files.length) {
+        event.preventDefault()
+        const img = document.createElement("img")
+        img.src = `https://inews.gtimg.com/om_bt/fixture-${++uploaded}/641`
+        editor.appendChild(img)
+        selectedAll = false
+        return
+      }
+      const html = data?.getData("text/html") ?? ""
+      if (!html) return
+      event.preventDefault()
+      editor.insertAdjacentHTML("beforeend", html)
+    })
+
+    const complete = vi.fn()
+    await ARTICLE_MEDIA_ADAPTERS["qq-article"].prepareDraft(makeContext(makeTask({ images: 2 }), {
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    }))
+
+    expect(parentPaste).not.toHaveBeenCalled()
+    expect(document.querySelector<HTMLElement>(".omui-inputautogrowing__inner")!.textContent).toBe("自媒体号文章标题")
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(editor.querySelectorAll("img:not(.ProseMirror-separator)")).toHaveLength(2)
+  })
+
+  test("uploads 大鱼号 images via UEditor iframe paste and replaces unresolved local img tags with placeholders", async () => {
+    document.body.innerHTML = fixture("dayu")
+    const frameBody = document.querySelector<HTMLIFrameElement>("#ueditor_0")!.contentDocument!.body
+    frameBody.setAttribute("contenteditable", "true")
+    let uploaded = 0
+    frameBody.addEventListener("paste", event => {
+      const data = (event as unknown as TestClipboardEvent).clipboardData
+      if (!data?.files.length) return
+      event.preventDefault()
+      const img = frameBody.ownerDocument.createElement("img")
+      img.src = `https://mp.dayu.com/dayu/image?t=1&s=2&p=${++uploaded}`
+      frameBody.appendChild(img)
+    })
+
+    const task = makeTask({ images: 1 })
+    task.article.html += `<p><img src="素材/missing-local.png" alt="未解析图"></p>`
+    const complete = vi.fn()
+    await ARTICLE_MEDIA_ADAPTERS["dayu-article"].prepareDraft(makeContext(task, {
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    }))
+
+    expect(complete).toHaveBeenCalledOnce()
+    expect(frameBody.innerHTML).toContain("https://mp.dayu.com/dayu/image?t=1&amp;s=2&amp;p=1")
+    expect(frameBody.innerHTML).not.toContain("素材/missing-local.png")
+    expect(frameBody.innerHTML).toContain("［图片：missing-local.png，请在此处手动插入］")
+  })
 })
 
 describe("weixin-article", () => {

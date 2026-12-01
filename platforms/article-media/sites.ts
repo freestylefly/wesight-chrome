@@ -81,12 +81,15 @@ export const qqArticleAdapter = createArticleAdapter({
   loginSelectors: ["iframe[src*='ptlogin2.qq.com']", "iframe[src*='xui.ptlogin2']"],
   loginTexts: QR_LOGIN_TEXTS,
   isLoggedOut: () => /^\/userAuth/i.test(location.pathname),
-  title: ["input[placeholder*='请输入标题']", "textarea[placeholder*='请输入标题']", ...TITLE_FALLBACKS],
-  body: BODY_FALLBACKS,
+  title: ["input[placeholder*='请输入标题']", "textarea[placeholder*='请输入标题']", "span.omui-inputautogrowing__inner", ...TITLE_FALLBACKS],
+  body: ["div.ProseMirror.ExEditor-basic[contenteditable='true']", ".ProseMirror.ExEditor-basic", ...BODY_FALLBACKS],
   digest: DIGEST_FALLBACKS,
   tags: TAG_FALLBACKS,
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
+  // QQ's ExEditor-basic parent wrapper also catches bubbling paste events, causing duplicate inserts.
+  pasteBubbles: false,
   coverInputs: COVER_FALLBACKS,
   notes: ["分类、封面样式和发布设置请在企鹅号编辑页确认"]
 })
@@ -275,11 +278,12 @@ export const dayuArticleAdapter = createArticleAdapter({
   loginMessage: "请先登录大鱼号",
   loginTexts: QR_LOGIN_TEXTS,
   title: ["input[placeholder*='请输入标题']", "textarea[placeholder*='标题']", ...TITLE_FALLBACKS],
-  body: BODY_FALLBACKS,
+  body: ["iframe#ueditor_0", "iframe[id^='ueditor_']", ...BODY_FALLBACKS],
   digest: DIGEST_FALLBACKS,
   tags: TAG_FALLBACKS,
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
   coverInputs: COVER_FALLBACKS,
   notes: ["封面、分类和原创声明请在大鱼号编辑页确认"]
 })
