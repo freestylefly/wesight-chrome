@@ -552,4 +552,148 @@ describe("国内动态 shared behaviour", () => {
     expect(complete).toHaveBeenCalledTimes(3)
     expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI##世界模型#`)
   })
+
+  test("douyin-post drops all 3 images onto phone-screen dropzone when no static file input exists and detects background-image previews", async () => {
+    document.body.innerHTML = `
+      <main>
+        <section class="left-editor">
+          <input placeholder="添加作品标题" data-testid="title">
+          <div class="zone-container" contenteditable="true" data-testid="editor"></div>
+        </section>
+        <section class="phone-screen-emLY2d">
+          <div class="container-bTpjqe">
+            <div class="container-IRuUu2">点击上传或直接将图片文件拖入此区域</div>
+          </div>
+          <div class="thumbs"></div>
+        </section>
+      </main>
+    `
+    const dropTarget = document.querySelector<HTMLElement>(".container-IRuUu2")!
+    const thumbs = document.querySelector<HTMLElement>(".thumbs")!
+    const dropped: string[] = []
+    dropTarget.addEventListener("drop", event => {
+      const dt = (event as DragEvent).dataTransfer
+      for (const file of Array.from(dt?.files ?? [])) {
+        dropped.push(file.name)
+        const tile = document.createElement("div")
+        tile.style.backgroundImage = `url("https://p3-sign.douyinpic.com/${file.name}")`
+        thumbs.appendChild(tile)
+      }
+    })
+
+    const complete = vi.fn()
+    const result = await POST_CN_ADAPTERS["douyin-post"].prepareDraft({
+      task: task("douyin-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(dropped).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect((document.querySelector<HTMLInputElement>("[data-testid='title']"))?.value).toBe("测试标题")
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI#世界模型`)
+    expect(result.warnings).toEqual([])
+  })
+
+  test("zhihu-post detects previews rendered outside .InputLike.Editable and supports .Dropzone.Editable-content drop", async () => {
+    document.body.innerHTML = `
+      <main>
+        <article><img src="https://pic.zhihu.test/feed.jpg"></article>
+        <div class="pin-composer">
+          <textarea placeholder="标题" data-testid="title"></textarea>
+          <div class="InputLike Editable">
+            <div class="Dropzone Editable-content">
+              <div class="public-DraftEditor-content" contenteditable="true" data-testid="editor"></div>
+            </div>
+            <input type="file" accept="image/webp,image/jpg,image/jpeg,image/png" multiple style="display: none">
+          </div>
+          <div class="PinEditor-imageList"></div>
+        </div>
+      </main>
+    `
+    const input = document.querySelector<HTMLInputElement>(".InputLike.Editable input[type='file']")!
+    Object.defineProperty(input, "files", { configurable: true, writable: true, value: null })
+    const uploaded: string[] = []
+    input.addEventListener("change", () => {
+      const list = document.querySelector(".PinEditor-imageList")!
+      for (const file of Array.from(input.files ?? [])) {
+        uploaded.push(file.name)
+        const img = document.createElement("img")
+        img.src = `https://picx.zhimg.com/${file.name}`
+        list.appendChild(img)
+      }
+    })
+    const complete = vi.fn()
+    await POST_CN_ADAPTERS["zhihu-post"].prepareDraft({
+      task: task("zhihu-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(uploaded).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect((document.querySelector<HTMLTextAreaElement>("[data-testid='title']"))?.value).toBe("测试标题")
+  })
+
+  test("bilibili-post uploads all 3 images via drop onto .bili-rich-textarea__inner with background-image previews", async () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="bili-dyn-publishing">
+          <input placeholder="好的标题更容易获得支持" data-testid="title">
+          <div class="bili-rich-textarea__inner" contenteditable="true" data-testid="editor"></div>
+          <div class="bili-pics-uploader"></div>
+        </div>
+      </main>
+    `
+    const editor = document.querySelector<HTMLElement>(".bili-rich-textarea__inner")!
+    const uploader = document.querySelector<HTMLElement>(".bili-pics-uploader")!
+    const dropped: string[] = []
+    editor.addEventListener("drop", event => {
+      for (const file of Array.from((event as DragEvent).dataTransfer?.files ?? [])) {
+        dropped.push(file.name)
+        const tile = document.createElement("div")
+        tile.style.backgroundImage = `url("https://i0.hdslb.com/bfs/${file.name}")`
+        uploader.appendChild(tile)
+      }
+    })
+    const complete = vi.fn()
+    const result = await POST_CN_ADAPTERS["bilibili-post"].prepareDraft({
+      task: task("bilibili-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(dropped).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(result.warnings).toEqual([])
+  })
+
+  test("toutiao-post clears auto-restored ProseMirror draft and detects background-image tiles in .upload-box", async () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="ProseMirror" contenteditable="true" data-testid="editor"><p>自动恢复的旧草稿</p></div>
+        <div class="upload-box">
+          <div class="old-tile" style="background-image: url('https://p3.toutiaoimg.com/old.png')"></div>
+        </div>
+      </main>
+    `
+    const editor = document.querySelector<HTMLElement>(".ProseMirror")!
+    const uploadBox = document.querySelector<HTMLElement>(".upload-box")!
+    const dropped: string[] = []
+    editor.addEventListener("drop", event => {
+      for (const file of Array.from((event as DragEvent).dataTransfer?.files ?? [])) {
+        dropped.push(file.name)
+        const tile = document.createElement("div")
+        tile.style.backgroundImage = `url("https://p3.toutiaoimg.com/${file.name}")`
+        uploadBox.appendChild(tile)
+      }
+    })
+    const complete = vi.fn()
+    const result = await POST_CN_ADAPTERS["toutiao-post"].prepareDraft({
+      task: task("toutiao-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(text(editor)).toBe(`${BODY}#AI##世界模型#`)
+    expect(dropped).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(result.warnings.some(w => /未找到|未能确认/.test(w))).toBe(false)
+  })
 })
