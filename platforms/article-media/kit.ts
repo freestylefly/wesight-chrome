@@ -58,6 +58,8 @@ export interface ArticleEditorSpec {
    * over; the filler then waits for the uploaded image to appear.
    */
   uploadImage?: (file: File) => Promise<boolean>
+  /** Optional predicate rejecting non-CDN or transient placeholder image URLs during upload polling. */
+  uploadedImageFilter?: (url: string) => boolean
   /** Adjusts the sanitized body HTML to the editor's document model before it is pasted. */
   prepareHtml?: (html: string) => string
   /** File inputs that set the article cover. */
@@ -216,7 +218,7 @@ function dispatchPaste(
 }
 
 function editorHasContent(element: HTMLElement): boolean {
-  return Boolean(element.querySelector("img, figure")) || Boolean((element.textContent ?? "").trim())
+  return Boolean(element.querySelector("img:not(.ProseMirror-separator), figure")) || Boolean((element.textContent ?? "").trim())
 }
 
 function execEditorCommand(element: HTMLElement, command: string): boolean {
@@ -251,21 +253,26 @@ function selectAllInEditor(element: HTMLElement): void {
   element.ownerDocument.dispatchEvent(new Event("selectionchange"))
 }
 
-function dispatchDeleteKeys(element: HTMLElement): void {
+function dispatchKey(element: HTMLElement, key: string, code: string, keyCode: number): void {
   const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
   const KeyboardConstructor = view?.KeyboardEvent ?? globalThis.KeyboardEvent
-  if (typeof KeyboardConstructor !== "undefined") {
-    for (const type of ["keydown", "keyup"]) {
-      element.dispatchEvent(new KeyboardConstructor(type, {
-        key: "Backspace",
-        code: "Backspace",
-        keyCode: 8,
-        which: 8,
-        bubbles: true,
-        cancelable: true
-      } as KeyboardEventInit))
-    }
+  if (typeof KeyboardConstructor === "undefined") return
+  for (const type of ["keydown", "keyup"]) {
+    element.dispatchEvent(new KeyboardConstructor(type, {
+      key,
+      code,
+      keyCode,
+      which: keyCode,
+      bubbles: true,
+      cancelable: true
+    } as KeyboardEventInit))
   }
+}
+
+function dispatchDeleteKeys(element: HTMLElement): void {
+  dispatchKey(element, "Backspace", "Backspace", 8)
+  dispatchKey(element, "Delete", "Delete", 46)
+  const view = element.ownerDocument.defaultView as (Window & typeof globalThis) | null
   const InputConstructor = view?.InputEvent ?? globalThis.InputEvent
   if (typeof InputConstructor !== "undefined") {
     element.dispatchEvent(new InputConstructor("beforeinput", {
@@ -283,12 +290,20 @@ function dispatchDeleteKeys(element: HTMLElement): void {
  */
 async function clearRichBody(element: HTMLElement): Promise<void> {
   const settle = Math.min(80, pasteSettleMs)
-  for (let attempt = 0; attempt < 2 && editorHasContent(element); attempt++) {
+  for (let attempt = 0; attempt < 3 && editorHasContent(element); attempt++) {
     selectAllInEditor(element)
     await sleep(settle)
-    const deleted = execEditorCommand(element, "delete")
-    if (!deleted || editorHasContent(element)) dispatchDeleteKeys(element)
+    // Send Backspace first while ProseMirror/TipTap still holds AllSelection
+    // from Mod+A so image NodeViews at index 0 are deleted atomically.
+    dispatchKey(element, "Backspace", "Backspace", 8)
     await sleep(settle)
+    if (editorHasContent(element)) {
+      selectAllInEditor(element)
+      await sleep(settle)
+      const deleted = execEditorCommand(element, "delete")
+      if (!deleted || editorHasContent(element)) dispatchDeleteKeys(element)
+      await sleep(settle)
+    }
   }
 }
 
@@ -368,20 +383,25 @@ function remoteImages(root: ParentNode): Set<string> {
     .filter(url => /^https?:\/\//i.test(url)))
 }
 
-function imageRoots(editor: HTMLElement): ParentNode[] {
+function imageRoots(editor: HTMLElement, editorOnly = false): ParentNode[] {
+  if (editorOnly) return [editor]
   return editor.ownerDocument === document ? [document] : [document, editor.ownerDocument]
 }
 
-function snapshotImages(editor: HTMLElement): Set<string> {
+function snapshotImages(editor: HTMLElement, editorOnly = false): Set<string> {
   const urls = new Set<string>()
-  for (const root of imageRoots(editor)) for (const url of remoteImages(root)) urls.add(url)
+  for (const root of imageRoots(editor, editorOnly)) for (const url of remoteImages(root)) urls.add(url)
   return urls
 }
 
-async function waitForNewImage(editor: HTMLElement, previous: ReadonlySet<string>): Promise<string | null> {
+async function waitForNewImage(
+  editor: HTMLElement,
+  previous: ReadonlySet<string>,
+  options: { filter?: (url: string) => boolean; editorOnly?: boolean } = {}
+): Promise<string | null> {
   return waitFor(() => {
-    for (const root of imageRoots(editor)) {
-      const added = Array.from(remoteImages(root)).find(url => !previous.has(url))
+    for (const root of imageRoots(editor, options.editorOnly)) {
+      const added = Array.from(remoteImages(root)).find(url => !previous.has(url) && (!options.filter || options.filter(url)))
       if (added) return added
     }
     return null
@@ -414,7 +434,7 @@ async function uploadThroughEditor(
     const previous = snapshotImages(editor)
     const file = dataUrlToFile(await context.getAssetData(asset), asset)
     if (await spec.uploadImage(file)) {
-      const url = await waitForNewImage(editor, previous)
+      const url = await waitForNewImage(editor, previous, { filter: spec.uploadedImageFilter })
       if (url) return url
     }
   }
@@ -432,25 +452,34 @@ async function uploadThroughEditor(
       input.files = transfer.files
       input.dispatchEvent(new Event("change", { bubbles: true }))
       input.dispatchEvent(new Event("input", { bubbles: true }))
-      const url = await waitForNewImage(editor, previous)
+      const url = await waitForNewImage(editor, previous, { filter: spec.uploadedImageFilter })
       if (url) return url
     }
   }
   if (spec.pasteImages) {
-    const previous = snapshotImages(editor)
+    const previous = snapshotImages(editor, true)
     const file = dataUrlToFile(await context.getAssetData(asset), asset)
     editor.focus()
     const pasted = dispatchPaste(editor, transfer => transfer.items.add(file), spec.pasteBubbles ?? true)
     if (pasted.dispatched) {
-      const url = await waitForNewImage(editor, previous)
-      if (url) return url
+      const url = await waitForNewImage(editor, previous, { filter: spec.uploadedImageFilter, editorOnly: true })
+      if (url) {
+        await sleep(Math.min(150, pasteSettleMs))
+        return url
+      }
     }
   }
   if (spec.dropImages) {
-    const previous = snapshotImages(editor)
+    const previous = snapshotImages(editor, true)
     const file = dataUrlToFile(await context.getAssetData(asset), asset)
     editor.focus()
-    if (dispatchDrop(editor, file)) return waitForNewImage(editor, previous)
+    if (dispatchDrop(editor, file)) {
+      const url = await waitForNewImage(editor, previous, { filter: spec.uploadedImageFilter, editorOnly: true })
+      if (url) {
+        await sleep(Math.min(150, pasteSettleMs))
+        return url
+      }
+    }
   }
   return null
 }
@@ -562,7 +591,13 @@ async function prepareArticleDraft(spec: ArticleEditorSpec, context: PrepareDraf
   const urls = new Map<string, string>()
   const missing = new Map<string, PublishAssetV1>()
   const assets = referencedAssets(context)
-  if (assets.length) context.reportProgress?.(`正在通过${config.shortLabel}编辑器上传图片`)
+  if (assets.length) {
+    // Clear any pre-existing autosaved draft (including stale images) before pre-uploading.
+    if (body.ownerDocument === document && (spec.pasteImages || spec.dropImages) && editorHasContent(body)) {
+      await clearRichBody(body)
+    }
+    context.reportProgress?.(`正在通过${config.shortLabel}编辑器上传图片`)
+  }
   for (const asset of assets) {
     let url: string | null = null
     if (spec.uploadImage || urls.size > 0 || missing.size === 0) {

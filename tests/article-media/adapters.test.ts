@@ -556,12 +556,14 @@ describe("article-media adapters", () => {
     expect(clicked).not.toHaveBeenCalled()
   })
 
-  test("uploads 企鹅号 images with non-bubbling paste so parent listener does not duplicate images", async () => {
+  test("uploads 企鹅号 images with non-bubbling paste, clears stale autosaved image, and ignores non-CDN/outside images", async () => {
     document.body.innerHTML = `
+      <aside class="sidebar"></aside>
       <div class="outer-wrapper">
         <span class="omui-inputautogrowing__inner" contenteditable="true"></span>
-        <div class="ProseMirror ExEditor-basic" contenteditable="true"><img class="ProseMirror-separator" src=""></div>
+        <div class="ProseMirror ExEditor-basic" contenteditable="true"><img src="https://inews.gtimg.com/om_bt/stale-32x32/641"><img class="ProseMirror-separator" src=""></div>
       </div>`
+    const sidebar = document.querySelector<HTMLElement>(".sidebar")!
     const outer = document.querySelector<HTMLElement>(".outer-wrapper")!
     const editor = document.querySelector<HTMLElement>(".ExEditor-basic")!
     const parentPaste = vi.fn()
@@ -580,9 +582,20 @@ describe("article-media adapters", () => {
       const data = (event as unknown as TestClipboardEvent).clipboardData
       if (data?.files.length) {
         event.preventDefault()
-        const img = document.createElement("img")
-        img.src = `https://inews.gtimg.com/om_bt/fixture-${++uploaded}/641`
-        editor.appendChild(img)
+        // Distractor images outside the editor and non-CDN icons inside must be ignored.
+        const distractor = document.createElement("img")
+        distractor.src = `https://inews.gtimg.com/om_bt/sidebar-${uploaded}/641`
+        sidebar.appendChild(distractor)
+        const spinner = document.createElement("img")
+        spinner.src = "https://om.qq.com/static/loading-icon.png"
+        editor.appendChild(spinner)
+        const idx = ++uploaded
+        window.setTimeout(() => {
+          spinner.remove()
+          const img = document.createElement("img")
+          img.src = `https://inews.gtimg.com/om_bt/fixture-${idx}/641`
+          editor.appendChild(img)
+        }, 30)
         selectedAll = false
         return
       }
@@ -600,7 +613,11 @@ describe("article-media adapters", () => {
     expect(parentPaste).not.toHaveBeenCalled()
     expect(document.querySelector<HTMLElement>(".omui-inputautogrowing__inner")!.textContent).toBe("自媒体号文章标题")
     expect(complete).toHaveBeenCalledTimes(2)
-    expect(editor.querySelectorAll("img:not(.ProseMirror-separator)")).toHaveLength(2)
+    const finalImgs = Array.from(editor.querySelectorAll<HTMLImageElement>("img:not(.ProseMirror-separator)")).map(img => img.src)
+    expect(finalImgs).toEqual([
+      "https://inews.gtimg.com/om_bt/fixture-1/641",
+      "https://inews.gtimg.com/om_bt/fixture-2/641"
+    ])
   })
 
   test("uploads 大鱼号 images via UEditor iframe paste and replaces unresolved local img tags with placeholders", async () => {

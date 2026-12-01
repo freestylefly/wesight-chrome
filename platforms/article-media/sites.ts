@@ -90,6 +90,7 @@ export const qqArticleAdapter = createArticleAdapter({
   pasteImages: true,
   // QQ's ExEditor-basic parent wrapper also catches bubbling paste events, causing duplicate inserts.
   pasteBubbles: false,
+  uploadedImageFilter: url => /inews\.gtimg\.com\//i.test(url),
   coverInputs: COVER_FALLBACKS,
   notes: ["分类、封面样式和发布设置请在企鹅号编辑页确认"]
 })
