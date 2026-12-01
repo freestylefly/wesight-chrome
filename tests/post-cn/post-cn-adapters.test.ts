@@ -497,4 +497,59 @@ describe("国内动态 shared behaviour", () => {
     expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI#世界模型`)
     expect(result.warnings.some(w => /未能确认/.test(w))).toBe(false)
   })
+
+  test("xueqiu-post routes both www.xueqiu.com and xueqiu.com, dismisses beginner guide, and uses inline lite-editor with empty-accept file input", async () => {
+    expect(platformFromUrl("https://www.xueqiu.com/")).toBe("xueqiu-post")
+    expect(platformFromUrl("https://xueqiu.com/")).toBe("xueqiu-post")
+    document.body.innerHTML = `
+      <main>
+        <div class="modal modal__beginner__guide"><span class="close_wrap">跳过</span></div>
+        <div class="unrelated"><input type="file" accept="image/*"></div>
+        <div class="lite-editor editor--paste editor--storage">
+          <div class="lite-editor__textarea post_status">
+            <div class="fake-placeholder">发表你的观点...</div>
+            <div class="medium-editor-element" contenteditable="true" hidden data-testid="editor"></div>
+          </div>
+          <div class="js-hidden" style="display: none"><input type="file" accept="" multiple></div>
+          <div class="previews"></div>
+          <button type="button" class="publish">发布</button>
+        </div>
+      </main>
+    `
+    let guideDismissed = false
+    document.querySelector<HTMLElement>(".modal__beginner__guide .close_wrap")!.addEventListener("click", () => {
+      guideDismissed = true
+      document.querySelector<HTMLElement>(".modal__beginner__guide")!.hidden = true
+    })
+    document.querySelector<HTMLElement>(".fake-placeholder")!.addEventListener("click", () => {
+      document.querySelector<HTMLElement>(".fake-placeholder")!.hidden = true
+      document.querySelector<HTMLElement>(".medium-editor-element")!.hidden = false
+    })
+    const unrelatedSpy = vi.fn()
+    document.querySelector<HTMLInputElement>(".unrelated input")!.addEventListener("change", unrelatedSpy)
+    const liteInput = document.querySelector<HTMLInputElement>(".lite-editor .js-hidden input[type='file']")!
+    Object.defineProperty(liteInput, "files", { configurable: true, writable: true, value: null })
+    const uploaded: string[] = []
+    liteInput.addEventListener("change", () => {
+      const previews = document.querySelector(".lite-editor .previews")!
+      for (const file of Array.from(liteInput.files ?? [])) {
+        uploaded.push(file.name)
+        const img = document.createElement("img")
+        img.src = `https://xqimg.imedao.com/${file.name}`
+        previews.appendChild(img)
+      }
+    })
+
+    const complete = vi.fn()
+    await POST_CN_ADAPTERS["xueqiu-post"].prepareDraft({
+      task: task("xueqiu-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(guideDismissed).toBe(true)
+    expect(unrelatedSpy).not.toHaveBeenCalled()
+    expect(uploaded).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI##世界模型#`)
+  })
 })

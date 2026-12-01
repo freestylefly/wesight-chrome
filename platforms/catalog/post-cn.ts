@@ -41,8 +41,8 @@ export const POST_CN_PLATFORMS = [
     brand: { glyph: "快", color: "#ff4906", caption: "至少需要一张图片，标签会写成 #话题" }
   },
   {
-    id: "xueqiu-post", group: "post", label: "雪球动态", shortLabel: "雪球", editorUrl: "https://xueqiu.com/",
-    titleLimit: 2000, accountKey: "xueqiu", hosts: ["xueqiu.com"],
+    id: "xueqiu-post", group: "post", label: "雪球动态", shortLabel: "雪球", editorUrl: "https://www.xueqiu.com/",
+    titleLimit: 2000, accountKey: "xueqiu", hosts: ["www.xueqiu.com", "xueqiu.com"],
     permission: "optional", stage: "beta", media: { images: 9, video: false },
     brand: { glyph: "雪", color: "#0b6cf2", caption: "标签会写成 #话题#" }
   },
