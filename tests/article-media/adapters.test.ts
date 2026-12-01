@@ -430,6 +430,69 @@ describe("article-media adapters", () => {
     }
   })
 
+  test("navigates 知识星球 from group page to /article?groupId=...&wesight_target=article via editorPending", async () => {
+    setPath("/group/init")
+    document.body.innerHTML = "<aside><a href='/group/init'>首页</a></aside>"
+    window.setTimeout(() => {
+      setPath("/group/48885245141458")
+      document.body.insertAdjacentHTML("beforeend", "<div class='common post-article'>写文章</div>")
+    }, 30)
+
+    const result = await ARTICLE_MEDIA_ADAPTERS["zsxq-article"].prepareDraft(makeContext(makeTask()))
+
+    expect(result).toEqual({
+      draftUrl: "https://wx.zsxq.com/article?groupId=48885245141458&wesight_target=article",
+      warnings: [],
+      editorPending: true
+    })
+    expect(platformFromUrl(result.draftUrl)).toBe("zsxq-article")
+  })
+
+  test("fills 知识星球 /article page targeting .title-container input and Quill body with paste image upload", async () => {
+    setPath("/article?groupId=48885245141458&wesight_target=article")
+    document.body.innerHTML = `
+      <input class="copy-input" placeholder="复制链接">
+      <div class="title-container"><input placeholder="请在这里输入标题"></div>
+      <div class="ql-editor" contenteditable="true" data-placeholder="从这里开始输入正文"></div>
+      <button type="button">发布</button>`
+    const editor = document.querySelector<HTMLElement>(".ql-editor")!
+    let selectedAll = false
+    editor.addEventListener("keydown", event => {
+      const keyEvent = event as KeyboardEvent
+      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) selectedAll = true
+      else if (keyEvent.key === "Backspace" && selectedAll) {
+        editor.innerHTML = ""
+        selectedAll = false
+      }
+    })
+    editor.addEventListener("paste", event => {
+      const data = (event as unknown as TestClipboardEvent).clipboardData
+      if (data?.files.length) {
+        event.preventDefault()
+        const img = document.createElement("img")
+        img.src = "https://images.zsxq.com/uploaded-1.png"
+        editor.appendChild(img)
+        selectedAll = false
+        return
+      }
+      const html = data?.getData("text/html") ?? ""
+      if (!html) return
+      event.preventDefault()
+      editor.insertAdjacentHTML("beforeend", html)
+    })
+
+    const complete = vi.fn()
+    await ARTICLE_MEDIA_ADAPTERS["zsxq-article"].prepareDraft(makeContext(makeTask({ images: 1 }), {
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    }))
+
+    expect(document.querySelector<HTMLInputElement>("input.copy-input")!.value).toBe("")
+    expect(document.querySelector<HTMLInputElement>(".title-container input")!.value).toBe("自媒体号文章标题")
+    expect(complete).toHaveBeenCalledOnce()
+    expect(editor.querySelectorAll("img")).toHaveLength(1)
+    expect(editor.innerHTML).toContain("https://images.zsxq.com/uploaded-1.png")
+  })
+
   test("safeClick refuses final publish controls", () => {
     document.body.innerHTML = "<button>发布</button><button aria-label='群发'>x</button><button>图片</button>"
     const [publish, broadcast, image] = Array.from(document.querySelectorAll("button"))

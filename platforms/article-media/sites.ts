@@ -13,7 +13,17 @@ import {
   TOOLBAR_IMAGE_INPUTS,
   TOOLBAR_IMAGE_TRIGGERS
 } from "~platforms/article-media/common"
-import { createArticleAdapter } from "~platforms/article-media/kit"
+import { createArticleAdapter, waitFor } from "~platforms/article-media/kit"
+
+function zsxqGroupId(): string | null {
+  const fromPath = location.pathname.match(/^\/group\/(\d+)(?:\/|$)/)?.[1]
+  if (fromPath) return fromPath
+  for (const link of Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href*='/group/']"))) {
+    const match = link.getAttribute("href")?.match(/\/group\/(\d+)(?:[/?#]|$)/)
+    if (match?.[1]) return match[1]
+  }
+  return null
+}
 
 export const qqArticleAdapter = createArticleAdapter({
   id: "qq-article",
@@ -96,13 +106,33 @@ export const zsxqArticleAdapter = createArticleAdapter({
   loginSelectors: [".login-container", "[class*='qrcode' i] img[src*='qrcode' i]"],
   loginTexts: ["微信扫码登录", "手机号登录", ...QR_LOGIN_TEXTS],
   isLoggedOut: () => /^\/login/i.test(location.pathname),
+  async beforeFill() {
+    if (/^\/article(?:\/|$)/i.test(location.pathname)) return null
+    if (document.querySelector(".ql-editor[contenteditable='true']")) return null
+    const groupId = await waitFor(zsxqGroupId, 10_000, 250)
+    if (!groupId) return null
+    // Keep wesight_target=article so platformFromUrl routes the new URL back to
+    // zsxq-article instead of falling back to zsxq-post on wx.zsxq.com.
+    return {
+      draftUrl: `https://wx.zsxq.com/article?groupId=${groupId}&wesight_target=article`,
+      warnings: [],
+      editorPending: true
+    }
+  },
   // The article editor is opened from a chosen 星球 (发表 → 写文章); give the user time.
-  editorTimeoutMs: 60_000,
+  editorTimeoutMs: 45_000,
   missingEditorMessage: "知识星球需要先进入目标星球并打开“写文章”编辑器，打开后请重试",
-  title: ["input[placeholder*='请输入标题']", "textarea[placeholder*='标题']", ...TITLE_FALLBACKS],
-  body: BODY_FALLBACKS,
+  title: [
+    ".title-container input[placeholder*='标题']",
+    "input[placeholder*='请在这里输入标题']",
+    "input[placeholder*='请输入标题']",
+    "textarea[placeholder*='标题']",
+    ...TITLE_FALLBACKS
+  ],
+  body: ["div.ql-editor[contenteditable='true']", ...BODY_FALLBACKS],
   imageInputs: TOOLBAR_IMAGE_INPUTS,
   imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  pasteImages: true,
   notes: ["目标星球、标签和是否同步为主题请在知识星球编辑页确认"]
 })
 
