@@ -34,7 +34,7 @@ import {
 } from "~lib/draft-store"
 import { writeLog } from "~lib/logs"
 import { focusOrOpenPlatformTab } from "~lib/open-platform-tab"
-import { assertPlatformPermission, isPermissionFailure, PlatformPermissionError, platformsMissingPermission, syncOptionalContentScripts } from "~lib/optional-platforms"
+import { assertPlatformPermission, ensurePlatformContentScript, isPermissionFailure, PlatformPermissionError, platformsMissingPermission, syncOptionalContentScripts } from "~lib/optional-platforms"
 import { taskForPlatform } from "~lib/platform-task"
 import { PlatformLoginMonitor } from "~lib/platform-login"
 import { sendTabMessageWithRetry } from "~lib/tab-message"
@@ -56,7 +56,7 @@ import {
   type TaskAccessRecord,
   type TaskSummary
 } from "~lib/storage"
-import { accountPlatformIds, PLATFORM_CONFIG, platformForOwnedPage } from "~platforms/config"
+import { accountPlatformIds, PLATFORM_CONFIG, platformForOwnedPage, platformFromUrl, sameAccountPlatform } from "~platforms/config"
 import { runXiaohongshuPageTask } from "~platforms/xiaohongshu-runner"
 import {
   fillPlatformEditorInPage,
@@ -87,7 +87,12 @@ interface RuntimeTask {
 const runtimes = new Map<string, RuntimeTask>()
 const xiaohongshuRuns = new Set<number>()
 const prepareRuns = new Set<string>()
+const pendingTabs = new Map<number, { taskId: string; platformId: PlatformId }>()
+const openingWatchers = new Map<string, ReturnType<typeof setTimeout>[]>()
 const PUBLISH_CENTER_PATH = "tabs/publish.html"
+const OPENING_COMPLETE_GRACE_MS = 350
+const OPENING_WATCH_DELAYS_MS = [2_500, 6_500, 15_000] as const
+const OPENING_TIMEOUT_MS = 45_000
 const ASSET_IMPORT_CONCURRENCY = 4
 const assetBlobs = new Map<string, Blob>()
 const bridgeConnection = new BridgeConnectionMonitor()
@@ -219,30 +224,65 @@ async function saveTaskSummary(summary: TaskSummary): Promise<void> {
   await setLocal(STORAGE_KEYS.currentTask, summary)
 }
 
+let taskWrites: Promise<unknown> = Promise.resolve()
+
+function mutateTaskSummary(
+  taskId: string,
+  update: (summary: TaskSummary) => void
+): Promise<TaskSummary | null> {
+  const written = taskWrites.then(async () => {
+    const summary = await getTaskSummary(taskId)
+    if (!summary) return null
+    update(summary)
+    await saveTaskSummary(summary)
+    return summary
+  })
+  taskWrites = written.catch(() => undefined)
+  return written
+}
+
 async function setPlatformStatus(
   taskId: string,
   platformId: PlatformId,
   status: PlatformTaskStatus,
   values: Partial<{ message: string; tabId: number; draftUrl: string; warnings: string[] }> = {}
 ): Promise<TaskSummary | null> {
-  const summary = await getTaskSummary(taskId)
-  if (!summary) return null
-  summary.platforms[platformId] = {
-    ...summary.platforms[platformId],
-    status,
-    ...values,
-    warnings: values.warnings ?? summary.platforms[platformId].warnings
-  }
-  await saveTaskSummary(summary)
-  return summary
+  return mutateTaskSummary(taskId, summary => {
+    summary.platforms[platformId] = {
+      ...summary.platforms[platformId],
+      status,
+      ...values,
+      warnings: values.warnings ?? summary.platforms[platformId].warnings
+    }
+  })
+}
+
+async function attachPlatformTab(taskId: string, platformId: PlatformId, tabId: number): Promise<TaskSummary | null> {
+  pendingTabs.set(tabId, { taskId, platformId })
+  return mutateTaskSummary(taskId, summary => {
+    const current = summary.platforms[platformId]
+    summary.platforms[platformId] = {
+      ...current,
+      status: current.status === "queued" ? "opening" : current.status,
+      tabId
+    }
+  })
 }
 
 async function clearPlatformTab(taskId: string, platformId: PlatformId): Promise<void> {
-  const summary = await getTaskSummary(taskId)
-  if (!summary) return
-  const { tabId: _tabId, ...state } = summary.platforms[platformId]
-  summary.platforms[platformId] = state
-  await saveTaskSummary(summary)
+  await mutateTaskSummary(taskId, summary => {
+    const { tabId, ...state } = summary.platforms[platformId]
+    if (tabId !== undefined) pendingTabs.delete(tabId)
+    summary.platforms[platformId] = state
+  })
+}
+
+function clearOpeningWatch(taskId: string, platformId: PlatformId): void {
+  const key = `${taskId}:${platformId}`
+  const timers = openingWatchers.get(key)
+  if (!timers) return
+  for (const timer of timers) clearTimeout(timer)
+  openingWatchers.delete(key)
 }
 
 function bridgeRuntime(task: PublishTaskV1, pairing: PairingRecord, access: BridgeTaskAccess): RuntimeTask {
@@ -298,6 +338,7 @@ async function reportStatus(
   status: PlatformTaskStatus,
   values: Partial<{ message: string; tabId: number; draftUrl: string; warnings: string[] }> = {}
 ): Promise<void> {
+  if (status !== "opening") clearOpeningWatch(runtime.task.taskId, platformId)
   await setPlatformStatus(runtime.task.taskId, platformId, status, values)
   traceStatus(runtime.task, platformId, status, values)
   const event: PlatformTaskEventV1 = {
@@ -338,7 +379,9 @@ async function sendPrepare(tabId: number, runtime: RuntimeTask, platformId: Plat
     await reportStatus(runtime, platformId, "filling", { tabId, message: "正在准备同步内容" })
     const request: ContentRequest = { type: "PREPARE_DRAFT", platformId, task: taskForPlatform(runtime.task, platformId) }
     try {
-      await sendTabMessageWithRetry(() => chrome.tabs.sendMessage(tabId, request))
+      await sendTabMessageWithRetry(() => chrome.tabs.sendMessage(tabId, request), {
+        onReceiverMissing: () => ensurePlatformContentScript(tabId)
+      })
     } catch (error) {
       await reportStatus(runtime, platformId, "failed", {
         tabId,
@@ -402,13 +445,127 @@ async function prepareXiaohongshuOnCompletedTab(tabId: number, url?: string): Pr
   }
 }
 
+async function tabDomReady(tabId: number): Promise<boolean> {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => document.readyState
+    })
+    return results[0]?.result !== "loading"
+  } catch {
+    return false
+  }
+}
+
+async function ensureOpeningTabPrepared(
+  taskId: string,
+  platformId: PlatformId,
+  tabId: number,
+  options: { requireComplete?: boolean; finalCheck?: boolean } = {}
+): Promise<void> {
+  const summary = await getTaskSummary(taskId)
+  const state = summary?.platforms[platformId]
+  if (!summary || !state || state.tabId !== tabId || state.status !== "opening") {
+    clearOpeningWatch(taskId, platformId)
+    return
+  }
+  const prepareKey = `${taskId}:${platformId}:${tabId}`
+  if (prepareRuns.has(prepareKey)) return
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  if (!tab?.id) {
+    clearOpeningWatch(taskId, platformId)
+    return
+  }
+  const runtime = await ensureRuntime(taskId).catch(() => null)
+  if (!runtime) return
+  const url = tab.url ?? ""
+  if (url.startsWith("chrome-error://")) {
+    await reportStatus(runtime, platformId, "failed", { tabId, message: "页面加载失败，请检查网络后重试" })
+    return
+  }
+  if (url.startsWith("https://")) {
+    const matched = platformFromUrl(url)
+    if (!sameAccountPlatform(matched, platformId)) {
+      if (options.finalCheck) {
+        let host = ""
+        try { host = new URL(url).hostname } catch { /* ignore malformed URL */ }
+        await reportStatus(runtime, platformId, "failed", {
+          tabId,
+          message: host
+            ? `页面跳转到未支持域名（${host}），未能自动填充，请检查页面后重试`
+            : "页面跳转到未支持地址，未能自动填充，请检查页面后重试"
+        })
+      }
+      return
+    }
+    if (platformId === "xiaohongshu" && !runtime.task.media?.videoAssetId) {
+      if (tab.status === "complete") await prepareXiaohongshuTab(tabId, runtime)
+      return
+    }
+    if (options.requireComplete && tab.status !== "complete") return
+    if (tab.status !== "complete" && !(await tabDomReady(tabId))) {
+      if (options.finalCheck) {
+        await reportStatus(runtime, platformId, "failed", { tabId, message: "页面加载超时，未能连接编辑页，请检查页面后重试" })
+      }
+      return
+    }
+    void recordDiagnostic("info", "draft", platformId, "主动注入页面脚本", { pageUrl: url, tabStatus: tab.status })
+    await ensurePlatformContentScript(tabId).catch(() => false)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    const latest = await getTaskSummary(taskId)
+    if (latest?.platforms[platformId]?.status === "opening" && latest.platforms[platformId].tabId === tabId && !prepareRuns.has(prepareKey)) {
+      await sendPrepare(tabId, runtime, platformId)
+    }
+    return
+  }
+  if (options.finalCheck) {
+    await reportStatus(runtime, platformId, "failed", { tabId, message: "页面加载超时，未能连接编辑页，请检查页面后重试" })
+  }
+}
+
+function watchOpeningTab(taskId: string, platformId: PlatformId, tabId: number): void {
+  clearOpeningWatch(taskId, platformId)
+  const key = `${taskId}:${platformId}`
+  const timers = [
+    ...OPENING_WATCH_DELAYS_MS.map(delay => globalThis.setTimeout(() => {
+      void ensureOpeningTabPrepared(taskId, platformId, tabId).catch(() => undefined)
+    }, delay)),
+    globalThis.setTimeout(() => {
+      openingWatchers.delete(key)
+      void ensureOpeningTabPrepared(taskId, platformId, tabId, { finalCheck: true }).catch(() => undefined)
+    }, OPENING_TIMEOUT_MS)
+  ]
+  openingWatchers.set(key, timers)
+}
+
+async function prepareOpeningTabOnComplete(tabId: number, url?: string): Promise<void> {
+  if (url?.startsWith("https://creator.xiaohongshu.com/")) {
+    await prepareXiaohongshuOnCompletedTab(tabId, url)
+    return
+  }
+  const summary = await getTaskSummary()
+  if (!summary) return
+  const pending = pendingTabs.get(tabId)
+  const owner = Object.values(summary.platforms).find(state => state.tabId === tabId)
+    ?? (pending?.taskId === summary.taskId ? summary.platforms[pending.platformId] : undefined)
+  if (!owner || owner.status !== "opening") return
+  // Give the declarative/dynamic content script a brief moment to send PLATFORM_PAGE_READY
+  // on its own before actively injecting the fallback copy.
+  globalThis.setTimeout(() => {
+    void ensureOpeningTabPrepared(summary.taskId, owner.platformId, tabId, { requireComplete: true }).catch(() => undefined)
+  }, OPENING_COMPLETE_GRACE_MS)
+}
+
 async function createPlatformTabs(runtime: RuntimeTask, windowId?: number): Promise<void> {
   let permissionMissing = false
   await createTaskTabs(runtime.task.targets, {
     windowId,
     beforeOpen: platformId => reportStatus(runtime, platformId, "opening", { message: "正在打开编辑页" }),
     afterOpen: async (platformId, tab) => {
-      await setPlatformStatus(runtime.task.taskId, platformId, "opening", { tabId: tab.id })
+      if (tab.id !== undefined) {
+        await attachPlatformTab(runtime.task.taskId, platformId, tab.id)
+        watchOpeningTab(runtime.task.taskId, platformId, tab.id)
+      }
     },
     onFailure: async (platformId, error) => {
       const message = error instanceof Error ? error.message : String(error)
@@ -729,6 +886,7 @@ async function retryPlatform(taskId: string, platformId: PlatformId): Promise<vo
     } else {
       try {
         await chrome.tabs.update(existingTabId, { url: PLATFORM_CONFIG[platformId].editorUrl, active: true })
+        watchOpeningTab(taskId, platformId, existingTabId)
         return
       } catch {
         // The original tab may have been closed.
@@ -737,7 +895,8 @@ async function retryPlatform(taskId: string, platformId: PlatformId): Promise<vo
   }
   const tab = await chrome.tabs.create({ url: PLATFORM_CONFIG[platformId].editorUrl, active: true })
   if (tab.id === undefined) throw new Error("无法创建重试标签页")
-  await setPlatformStatus(taskId, platformId, "opening", { tabId: tab.id })
+  await attachPlatformTab(taskId, platformId, tab.id)
+  watchOpeningTab(taskId, platformId, tab.id)
 }
 
 async function openTaskTabs(taskId: string, windowId?: number): Promise<void> {
@@ -852,11 +1011,13 @@ async function handleMessage(message: ExtensionRequest, sender: chrome.runtime.M
       const summary = await getTaskSummary()
       const tabId = sender.tab?.id
       if (!summary || tabId === undefined || !summary.platforms[message.platformId]) return false
+      const pending = pendingTabs.get(tabId)
       const owner = Object.values(summary.platforms).find(state => state.tabId === tabId)
+        ?? (pending?.taskId === summary.taskId ? summary.platforms[pending.platformId] : undefined)
       const platformId = platformForOwnedPage(message.platformId, owner?.platformId, sender.url ?? message.url)
       const selected = summary.targets ?? PLATFORM_IDS.filter(id => summary.platforms[id].status !== "cancelled")
       if (!selected.includes(platformId) || owner?.platformId !== platformId) return false
-      const expectedTabId = summary.platforms[platformId].tabId
+      const expectedTabId = summary.platforms[platformId].tabId ?? (pending?.taskId === summary.taskId && pending.platformId === platformId ? tabId : undefined)
       if (expectedTabId !== tabId) return false
       if (summary.platforms[platformId].status === "filling") return false
       if (summary.platforms[platformId].status === "ready") {
@@ -910,7 +1071,9 @@ async function handleMessage(message: ExtensionRequest, sender: chrome.runtime.M
       })
       if (tabId !== undefined && message.draftUrl && message.draftUrl !== currentUrl) {
         globalThis.setTimeout(() => {
-          void chrome.tabs.update(tabId, { url: message.draftUrl }).catch(async error => {
+          void chrome.tabs.update(tabId, { url: message.draftUrl }).then(() => {
+            if (message.editorPending) watchOpeningTab(message.taskId, message.platformId, tabId)
+          }).catch(async error => {
             await writeLog(
               "warn",
               message.platformId,
@@ -1166,12 +1329,14 @@ chrome.runtime.onMessage.addListener((message: ExtensionRequest, sender, sendRes
 })
 
 chrome.tabs.onRemoved.addListener(tabId => {
+  pendingTabs.delete(tabId)
   void platformLoginMonitor.tabClosed(tabId).catch(() => undefined)
   void (async () => {
     const summary = await getTaskSummary()
     if (!summary) return
     const entry = Object.values(summary.platforms).find(state => state.tabId === tabId)
     if (!entry || entry.status === "cancelled") return
+    clearOpeningWatch(summary.taskId, entry.platformId)
     if (["ready", "failed", "login_required"].includes(entry.status)) {
       await clearPlatformTab(summary.taskId, entry.platformId)
       return
@@ -1188,7 +1353,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     void completeWeSightLogin(tabId, changeInfo.url).catch(() => undefined)
   }
   if (changeInfo.status !== "complete") return
-  void prepareXiaohongshuOnCompletedTab(tabId, tab.url)
+  void prepareOpeningTabOnComplete(tabId, tab.url)
 })
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {

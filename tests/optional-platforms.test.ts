@@ -1,23 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { postTextLength } from "~lib/dynamic-draft"
-import { assertPlatformPermission, isPermissionFailure, PlatformPermissionError, syncOptionalContentScripts } from "~lib/optional-platforms"
+import { assertPlatformPermission, ensurePlatformContentScript, isPermissionFailure, PlatformPermissionError, syncOptionalContentScripts } from "~lib/optional-platforms"
 
 const STATIC_MATCHES = ["https://www.zhihu.com/*", "https://zhuanlan.zhihu.com/*", "https://juejin.cn/*", "https://passport.juejin.cn/*", "https://mp.toutiao.com/*", "https://sso.toutiao.com/*", "https://passport.bilibili.com/*"]
 
 function mockChrome(granted: (origin: string) => boolean) {
-  const registered: { id: string; matches: string[] }[] = []
+  const registered: { id: string; js?: string[]; matches: string[]; runAt?: string; persistAcrossSessions?: boolean }[] = []
   const scripting = {
     getRegisteredContentScripts: vi.fn(async () => registered.map(script => ({ ...script }))),
-    registerContentScripts: vi.fn(async (scripts: { id: string; matches: string[] }[]) => {
+    registerContentScripts: vi.fn(async (scripts: { id: string; js?: string[]; matches: string[]; runAt?: string; persistAcrossSessions?: boolean }[]) => {
       await new Promise(resolve => setTimeout(resolve, 5))
       if (registered.some(script => script.id === scripts[0]!.id)) throw new Error("Duplicate script ID")
       registered.push(...scripts)
     }),
-    updateContentScripts: vi.fn(async (scripts: { id: string; matches: string[] }[]) => {
+    updateContentScripts: vi.fn(async (scripts: { id: string; js?: string[]; matches: string[]; runAt?: string; persistAcrossSessions?: boolean }[]) => {
       registered.splice(0, registered.length, ...scripts)
     }),
-    unregisterContentScripts: vi.fn(async () => { registered.splice(0) })
+    unregisterContentScripts: vi.fn(async () => { registered.splice(0) }),
+    executeScript: vi.fn(async () => [])
   }
   vi.stubGlobal("chrome", {
     runtime: { getManifest: () => ({ content_scripts: [{ matches: STATIC_MATCHES, js: ["platform.js"] }] }) },
@@ -45,12 +46,34 @@ describe("optional platform content scripts", () => {
     expect(scripting.registerContentScripts).not.toHaveBeenCalled()
   })
 
-  it("serializes overlapping syncs instead of racing on one script id", async () => {
+  it("serializes overlapping syncs and skips redundant updates when matches are unchanged", async () => {
     const { registered, scripting } = mockChrome(() => true)
     await Promise.all([syncOptionalContentScripts(), syncOptionalContentScripts(), syncOptionalContentScripts()])
     expect(registered).toHaveLength(1)
     expect(scripting.registerContentScripts).toHaveBeenCalledTimes(1)
-    expect(scripting.updateContentScripts).toHaveBeenCalledTimes(2)
+    expect(scripting.updateContentScripts).not.toHaveBeenCalled()
+  })
+
+  it("updates the registered script when newly granted origins change", async () => {
+    const allowed = new Set<string>(["https://t.bilibili.com/*"])
+    const { registered, scripting } = mockChrome(origin => STATIC_MATCHES.includes(origin) || allowed.has(origin))
+    await syncOptionalContentScripts()
+    expect(scripting.registerContentScripts).toHaveBeenCalledTimes(1)
+    expect(scripting.updateContentScripts).not.toHaveBeenCalled()
+
+    allowed.add("https://wx.zsxq.com/*")
+    await syncOptionalContentScripts()
+    expect(scripting.updateContentScripts).toHaveBeenCalledTimes(1)
+    expect(registered[0]?.matches).toContain("https://wx.zsxq.com/*")
+  })
+
+  it("injects the static platform content script files into a tab on demand", async () => {
+    const { scripting } = mockChrome(() => true)
+    await expect(ensurePlatformContentScript(42)).resolves.toBe(true)
+    expect(scripting.executeScript).toHaveBeenCalledWith({
+      target: { tabId: 42 },
+      files: ["platform.js"]
+    })
   })
 })
 

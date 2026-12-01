@@ -60,6 +60,36 @@ function staticPlatformScript(): { js: string[]; matches: string[] } | null {
   return entry?.js?.length ? { js: entry.js, matches: entry.matches ?? [] } : null
 }
 
+function sameStringList(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  if (!a || a.length !== b.length) return false
+  const sortedA = [...a].sort()
+  const sortedB = [...b].sort()
+  return sortedA.every((value, index) => value === sortedB[index])
+}
+
+function sameScriptRegistration(
+  existing: chrome.scripting.RegisteredContentScript | undefined,
+  next: { js: string[]; matches: string[]; runAt: "document_idle"; persistAcrossSessions: boolean }
+): boolean {
+  if (!existing) return false
+  return sameStringList(existing.js, next.js)
+    && sameStringList(existing.matches, next.matches)
+    && existing.runAt === next.runAt
+    && existing.persistAcrossSessions === next.persistAcrossSessions
+}
+
+/**
+ * Actively inject the platform content script into an already-open tab.
+ * Used as an idempotent fallback when dynamic script registration races with
+ * tab creation or a slow page delays document_idle.
+ */
+export async function ensurePlatformContentScript(tabId: number): Promise<boolean> {
+  const script = staticPlatformScript()
+  if (!script?.js.length) return false
+  await chrome.scripting.executeScript({ target: { tabId }, files: script.js })
+  return true
+}
+
 async function registerOptionalContentScripts(): Promise<void> {
   const script = staticPlatformScript()
   // Hosts the manifest script already covers must not get a second copy,
@@ -78,6 +108,7 @@ async function registerOptionalContentScripts(): Promise<void> {
     return
   }
   const registration = { id: OPTIONAL_SCRIPT_ID, js: script.js, matches, runAt: "document_idle" as const, persistAcrossSessions: true }
+  if (sameScriptRegistration(existing[0], registration)) return
   if (existing.length) await chrome.scripting.updateContentScripts([registration])
   else await chrome.scripting.registerContentScripts([registration])
 }

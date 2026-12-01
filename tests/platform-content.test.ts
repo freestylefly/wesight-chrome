@@ -99,4 +99,21 @@ describe("platform content bootstrap", () => {
       platformId: "csdn"
     }))
   })
+
+  test("re-announces readiness without registering duplicate listeners on fallback re-injection", async () => {
+    const addListener = vi.fn()
+    const sendMessage = vi.fn(async () => ({ ok: true, value: true }))
+    vi.doMock("~platforms/config", () => ({ platformFromUrl: () => "csdn" }))
+    vi.doMock("~platforms/index", () => ({ PLATFORM_ADAPTERS: { csdn: { dispose: vi.fn() } } }))
+    vi.stubGlobal("chrome", { runtime: { onMessage: { addListener }, sendMessage } })
+
+    await import("~contents/platform")
+    vi.resetModules()
+    vi.doMock("~platforms/config", () => ({ platformFromUrl: () => "csdn" }))
+    vi.doMock("~platforms/index", () => ({ PLATFORM_ADAPTERS: { csdn: { dispose: vi.fn() } } }))
+    await import("~contents/platform")
+
+    expect(addListener).toHaveBeenCalledTimes(1)
+    expect(sendMessage).toHaveBeenCalledTimes(2)
+  })
 })
