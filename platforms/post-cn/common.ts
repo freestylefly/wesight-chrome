@@ -42,6 +42,8 @@ export interface PostCnSpec {
   dropZoneText?: RegExp
   /** Fall back to dropping image files onto `dropZone` (or editor) when no file input is mounted. */
   dropImages?: boolean
+  /** Prefer `dropZone` over `imageInput` when a visible dropzone is present (e.g. React dropzones whose hidden input ignores synthetic change). */
+  preferDrop?: boolean
   /** Fall back to pasting image files into the editor when no file input is mounted. */
   pasteImages?: boolean
   /** The text editor only appears after images are chosen (e.g. 抖音图文). */
@@ -711,7 +713,8 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     targetElement: HTMLElement,
     editor: Element | null,
     images: PublishAssetV1[],
-    warnings: string[]
+    warnings: string[],
+    hasFallbackAfterDrop: boolean
   ): Promise<boolean> {
     if (typeof DataTransfer === "undefined") return false
     const root: ParentNode = editor ? uploadRoot(targetElement, editor) : document
@@ -756,7 +759,12 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
 
     // Try multi-file drop first (works for multi-image dropzones and survives view transitions).
     dispatchDrop(targetElement, files)
-    await waitForProgress(images.length, 15_000, 6_000, 3_000)
+    await waitForProgress(
+      images.length,
+      hasFallbackAfterDrop ? 15_000 : 30_000,
+      hasFallbackAfterDrop ? 6_000 : 15_000,
+      3_000
+    )
     if (reported === 0) return false
     if (reported >= images.length) return true
 
@@ -878,6 +886,16 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
       return
     }
 
+    let triedDrop = false
+    if (spec.preferDrop && hasDropStrategy) {
+      const dropTarget = findDropTarget(editor)
+      if (dropTarget) {
+        triedDrop = true
+        const dropped = await dropImagesOntoTarget(context, dropTarget, editor, images, warnings, Boolean(spec.imageInput?.length || hasPasteStrategy))
+        if (dropped) return
+      }
+    }
+
     let input: HTMLInputElement | null = null
     if (spec.imageInput?.length) {
       const initialWait = spec.imageTriggers?.length
@@ -894,14 +912,15 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     }
 
     if (input) {
-      const uploaded = await uploadThroughFileInput(context, input, editor, images, warnings, hasDropStrategy || hasPasteStrategy)
+      const hasFallback = Boolean((!triedDrop && hasDropStrategy) || hasPasteStrategy)
+      const uploaded = await uploadThroughFileInput(context, input, editor, images, warnings, hasFallback)
       if (uploaded) return
     }
 
-    if (hasDropStrategy) {
+    if (!triedDrop && hasDropStrategy) {
       const dropTarget = await waitForDropTarget(editor, 3_000)
       if (dropTarget) {
-        const dropped = await dropImagesOntoTarget(context, dropTarget, editor, images, warnings)
+        const dropped = await dropImagesOntoTarget(context, dropTarget, editor, images, warnings, hasPasteStrategy)
         if (dropped) return
       }
     }

@@ -461,7 +461,7 @@ describe("国内动态 shared behaviour", () => {
           <img src="https://cdn.test/upload-banner-1.png">
           <img src="https://cdn.test/upload-banner-2.png">
           <input type="file" accept="video/*,.mp4" style="display: none">
-          <div>拖拽图片到此或点击上传上传图片<input type="file" accept="image/png, image/jpg, image/jpeg, image/webp" multiple style="display: none"></div>
+          <div>点击上传图片<input type="file" accept="image/png, image/jpg, image/jpeg, image/webp" multiple style="display: none"></div>
         </section>
       </main>
     `
@@ -725,7 +725,7 @@ describe("国内动态 shared behaviour", () => {
       const main = document.querySelector("main")!
       main.innerHTML = `
         <section class="upload-view">
-          <div>拖拽图片到此<input type="file" accept="image/png, image/jpeg" multiple style="display: none"></div>
+          <div>点击上传图片<input type="file" accept="image/png, image/jpeg" multiple style="display: none"></div>
         </section>
       `
       const input = main.querySelector<HTMLInputElement>("input[type='file']")!
@@ -765,5 +765,46 @@ describe("国内动态 shared behaviour", () => {
       getAssetData: async () => ""
     })).rejects.toThrow(/请先登录/)
     expect(text(document.querySelector("[data-testid='editor']"))).toBe("")
+  })
+
+  test("kuaishou-post prefers DragEvent drop on _dragger-container over unresponsive hidden file input", async () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="ant-tabs-tab ant-tabs-tab-active"><div role="tab" class="ant-tabs-tab-btn">上传图文</div></div>
+        <section class="upload-view">
+          <div class="_dragger-container_ysbff_19">
+            拖拽图片到此或点击上传
+            <input type="file" accept="image/png, image/jpg, image/jpeg, image/webp" multiple style="display: none">
+          </div>
+        </section>
+      </main>
+    `
+    const dragger = document.querySelector<HTMLElement>("[class*='dragger-container']")!
+    const dropped: string[] = []
+    dragger.addEventListener("drop", event => {
+      const files = Array.from((event as DragEvent).dataTransfer?.files ?? [])
+      document.querySelector(".upload-view")?.remove()
+      const editorView = document.createElement("section")
+      editorView.innerHTML = `<div class="previews"></div><div id="work-description-edit" contenteditable="true" data-testid="editor"></div>`
+      const previews = editorView.querySelector(".previews")!
+      for (const file of files) {
+        dropped.push(file.name)
+        const img = document.createElement("img")
+        img.src = `blob:https://cp.kuaishou.com/${file.name}`
+        previews.appendChild(img)
+      }
+      document.querySelector("main")!.appendChild(editorView)
+    })
+
+    const complete = vi.fn()
+    const result = await POST_CN_ADAPTERS["kuaishou-post"].prepareDraft({
+      task: task("kuaishou-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(dropped).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI#世界模型`)
+    expect(result.warnings.some(w => /未能确认/.test(w))).toBe(false)
   })
 })

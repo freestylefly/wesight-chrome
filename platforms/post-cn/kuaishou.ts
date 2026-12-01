@@ -12,6 +12,10 @@ export const kuaishouPostAdapter = createPostCnAdapter({
     "input[type='file'][accept*='image']",
     ...IMAGE_INPUTS
   ],
+  dropZone: ["[class*='dragger-container']"],
+  dropZoneText: /拖拽图片到此/,
+  dropImages: true,
+  preferDrop: true,
   editor: [
     "#work-description-edit",
     "[contenteditable='true'][placeholder*='描述']",
