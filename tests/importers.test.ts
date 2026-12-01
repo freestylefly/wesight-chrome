@@ -73,6 +73,40 @@ describe("markdown import", () => {
     expect(imported.draft.source).toEqual({ kind: "file", fileName: "workflow.md" })
   })
 
+  test("skips horizontal rules and punctuation-only blocks when extracting digest", async () => {
+    const markdown = [
+      "---",
+      "title: 测试文章",
+      "---",
+      "![封面](cover.jpg)",
+      "",
+      "---",
+      "",
+      "***",
+      "",
+      "___",
+      "",
+      "- - -",
+      "",
+      "———",
+      "",
+      "···",
+      "",
+      "这是文章真正的第一段摘要内容。"
+    ].join("\n")
+    const imported = await importMarkdownFiles([
+      new File([markdown], "rules.md", { type: "text/markdown" }),
+      new File([JPEG], "cover.jpg", { type: "image/jpeg" })
+    ])
+    expect(imported.draft.digest).toBe("这是文章真正的第一段摘要内容。")
+  })
+
+  test("returns empty digest when markdown only contains rules and symbols", async () => {
+    const markdown = "---\n\n***\n\n___\n\n... --- !!!\n"
+    const imported = await importMarkdownFiles([new File([markdown], "empty-digest.md", { type: "text/markdown" })])
+    expect(imported.draft.digest).toBe("")
+  })
+
   test("requires a markdown file", async () => {
     await expect(importMarkdownFiles([new File([PNG], "a.png", { type: "image/png" })])).rejects.toThrow(".md")
   })
