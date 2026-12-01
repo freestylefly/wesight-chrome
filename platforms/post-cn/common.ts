@@ -54,6 +54,8 @@ export interface PostCnSpec {
   topics: "hash" | "hash-pair" | "none"
   /** Body text that only appears on the login wall. */
   loginText?: RegExp
+  /** Selectors whose visible presence indicates a login wall (e.g. cross-origin login iframe). */
+  loginSelectors?: string[]
   /** Optional settle wait (ms) after editor mounts to catch async login modals before filling. */
   authSettleMs?: number
   textLimit?: number
@@ -564,6 +566,7 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
 
   function loginRequired(): boolean {
     if (loginPageDetected()) return true
+    if (spec.loginSelectors?.length && firstVisible(spec.loginSelectors)) return true
     const editor = firstVisible(spec.editor)
     if (hasVisibleLoginModal(spec.loginText, editor)) return true
     if (!spec.loginText) return false
@@ -842,14 +845,20 @@ export function createPostCnAdapter(spec: PostCnSpec): PlatformAdapter & { spec:
     }
     // A multi-select input takes every image in order; otherwise feed them one by one.
     const batches = input.multiple ? [images] : images.map(asset => [asset])
+    let currentInput = input
     let reported = 0
     for (const batch of batches) {
       checkCancelled()
+      if (!currentInput.isConnected && spec.imageInput?.length) {
+        const refreshed = await waitForImageInput(spec.imageInput, 3_000)
+        if (!refreshed) break
+        currentInput = refreshed
+      }
       const transfer = new DataTransfer()
       for (const asset of batch) transfer.items.add(await postAssetFile(context, asset))
-      input.files = transfer.files
-      input.dispatchEvent(new Event("change", { bubbles: true }))
-      input.dispatchEvent(new Event("input", { bubbles: true }))
+      currentInput.files = transfer.files
+      currentInput.dispatchEvent(new Event("change", { bubbles: true }))
+      currentInput.dispatchEvent(new Event("input", { bubbles: true }))
       const target = reported + batch.length
       const start = Date.now()
       const deadline = start + 60_000
