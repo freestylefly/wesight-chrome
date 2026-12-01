@@ -31,3 +31,15 @@ describe("listed platforms", () => {
     expect(dynamicDraftFromTask(task).selected).toEqual(["weibo-post"])
   })
 })
+
+describe("distinctShortLabels", () => {
+  test("spells out short names that two listed platforms share", async () => {
+    const { distinctShortLabels } = await import("~platforms/config")
+    const names = distinctShortLabels(LISTED_PLATFORM_IDS)
+    expect([names["x-article"], names["x-post"]]).toEqual(["X 文章", "X 动态"])
+    expect([names["xueqiu-article"], names["xueqiu-post"]]).toEqual(["雪球文章", "雪球动态"])
+    expect([names["zsxq-article"], names["zsxq-post"]]).toEqual(["知识星球文章", "知识星球主题"])
+    expect(names.zhihu).toBe("知乎")
+    expect(new Set(Object.values(names)).size).toBe(LISTED_PLATFORM_IDS.length)
+  })
+})

@@ -15,6 +15,20 @@ export const PLATFORM_CONFIG = Object.fromEntries(PLATFORM_CATALOG.map(entry => 
   titleLimit: entry.titleLimit
 }])) as Record<PlatformId, PlatformConfigEntry>
 
+/**
+ * Short names for a mixed list of platforms. A short name shared by two listed
+ * platforms (X, 雪球 and 知识星球 each have an article and a post) falls back to
+ * the full label so the two can be told apart.
+ */
+export function distinctShortLabels(ids: readonly PlatformId[]): Record<string, string> {
+  const counts = new Map<string, number>()
+  for (const id of ids) counts.set(PLATFORM_CONFIG[id].shortLabel, (counts.get(PLATFORM_CONFIG[id].shortLabel) ?? 0) + 1)
+  return Object.fromEntries(ids.map(id => {
+    const { label, shortLabel } = PLATFORM_CONFIG[id]
+    return [id, counts.get(shortLabel)! > 1 ? label : shortLabel]
+  }))
+}
+
 export function isXPlatform(platformId: PlatformId | null | undefined): platformId is "x-article" | "x-post" {
   return platformId === "x-article" || platformId === "x-post"
 }
