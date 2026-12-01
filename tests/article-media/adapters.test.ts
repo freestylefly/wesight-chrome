@@ -448,50 +448,78 @@ describe("article-media adapters", () => {
     expect(platformFromUrl(result.draftUrl)).toBe("zsxq-article")
   })
 
-  test("fills 知识星球 /article page targeting .title-container input and Quill body with drop image upload", async () => {
+  test("fills 知识星球 /article page and pastes each image over its own placeholder", async () => {
     setPath("/article?groupId=48885245141458&wesight_target=article")
     document.body.innerHTML = `
       <input class="copy-input" placeholder="复制链接">
       <div class="title-container"><input placeholder="请在这里输入标题"></div>
+      <div role="toolbar" class="ql-toolbar"><button type="button" class="ql-image" aria-label="image"></button></div>
       <div class="ql-editor" contenteditable="true" data-placeholder="从这里开始输入正文"></div>
       <button type="button">发布</button>`
     const editor = document.querySelector<HTMLElement>(".ql-editor")!
-    let selectedAll = false
-    editor.addEventListener("keydown", event => {
-      const keyEvent = event as KeyboardEvent
-      if (keyEvent.key.toLowerCase() === "a" && (keyEvent.metaKey || keyEvent.ctrlKey)) selectedAll = true
-      else if (keyEvent.key === "Backspace" && selectedAll) {
-        editor.innerHTML = ""
-        selectedAll = false
-      }
-    })
-    editor.addEventListener("drop", event => {
-      const data = (event as unknown as { dataTransfer?: TestDataTransfer }).dataTransfer
-      if (!data?.files.length) return
-      event.preventDefault()
-      const img = document.createElement("img")
-      img.src = "https://images.zsxq.com/uploaded-1.png"
-      editor.appendChild(img)
-      selectedAll = false
-    })
+    const toolbarClick = vi.fn()
+    document.querySelector(".ql-image")!.addEventListener("click", toolbarClick)
+    let uploads = 0
     editor.addEventListener("paste", event => {
       const data = (event as unknown as TestClipboardEvent).clipboardData
-      const html = data?.getData("text/html") ?? ""
-      if (!html) return
+      if (!data) return
       event.preventDefault()
-      editor.insertAdjacentHTML("beforeend", html)
+      if (data.files.length) {
+        // Like 知识星球: upload asynchronously, then insert the image at the caret
+        // (before the selected placeholder, which it leaves in place).
+        const range = window.getSelection()!.getRangeAt(0).cloneRange()
+        const id = ++uploads
+        window.setTimeout(() => {
+          const img = document.createElement("img")
+          img.src = `https://article-images.zsxq.com/uploaded-${id}`
+          img.dataset.imageid = String(id)
+          range.collapse(true)
+          range.insertNode(img)
+        }, 10)
+        return
+      }
+      const html = data.getData("text/html")
+      if (html) editor.insertAdjacentHTML("beforeend", html)
     })
 
     const complete = vi.fn()
-    await ARTICLE_MEDIA_ADAPTERS["zsxq-article"].prepareDraft(makeContext(makeTask({ images: 1 }), {
-      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    const skip = vi.fn()
+    const result = await ARTICLE_MEDIA_ADAPTERS["zsxq-article"].prepareDraft(makeContext(makeTask({ images: 2 }), {
+      uploadProgress: { complete, skip, fail: vi.fn() }
     }))
 
     expect(document.querySelector<HTMLInputElement>("input.copy-input")!.value).toBe("")
     expect(document.querySelector<HTMLInputElement>(".title-container input")!.value).toBe("自媒体号文章标题")
-    expect(complete).toHaveBeenCalledOnce()
-    expect(editor.querySelectorAll("img")).toHaveLength(1)
-    expect(editor.innerHTML).toContain("https://images.zsxq.com/uploaded-1.png")
+    expect(toolbarClick).not.toHaveBeenCalled()
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(skip).not.toHaveBeenCalled()
+    const images = Array.from(editor.querySelectorAll("img"))
+    expect(images.map(image => image.dataset.imageid)).toEqual(["1", "2"])
+    expect(editor.textContent).not.toContain("［图片")
+    // Images stay after the text they followed in the article.
+    expect(editor.querySelector("h2")!.compareDocumentPosition(images[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(result.warnings.join("\n")).not.toContain("未能通过")
+  })
+
+  test("keeps the numbered placeholder when 知识星球 does not upload a pasted image", async () => {
+    setPath("/article?groupId=48885245141458&wesight_target=article")
+    document.body.innerHTML = `
+      <div class="title-container"><input placeholder="请在这里输入标题"></div>
+      <div class="ql-editor" contenteditable="true"></div>`
+    const editor = document.querySelector<HTMLElement>(".ql-editor")!
+    editor.addEventListener("paste", event => {
+      const html = (event as unknown as TestClipboardEvent).clipboardData?.getData("text/html") ?? ""
+      if (!html) return
+      event.preventDefault()
+      editor.insertAdjacentHTML("beforeend", html)
+    })
+    const skip = vi.fn()
+    const result = await ARTICLE_MEDIA_ADAPTERS["zsxq-article"].prepareDraft(makeContext(makeTask({ images: 1 }), {
+      uploadProgress: { complete: vi.fn(), skip, fail: vi.fn() }
+    }))
+    expect(skip).toHaveBeenCalledOnce()
+    expect(editor.textContent).toContain("［图片 1：图片-1.png，请在此处手动插入］")
+    expect(result.warnings.join("\n")).toContain("1 张正文图片未能通过")
   })
 
   test("safeClick refuses final publish controls", () => {

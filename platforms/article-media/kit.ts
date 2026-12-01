@@ -53,6 +53,13 @@ export interface ArticleEditorSpec {
   /** The editor uploads image files dropped onto the body. */
   dropImages?: boolean
   /**
+   * Fill the text first with a numbered placeholder where each image goes, then
+   * select each placeholder and paste the image file there. For editors whose own
+   * paste handler uploads the file and inserts the image (with site-specific
+   * attributes such as 知识星球's data-imageid) that a later full-body paste would drop.
+   */
+  inlinePasteImages?: boolean
+  /**
    * Site-driven image upload for editors whose image tool is a dialog (e.g. a
    * crop step that must be confirmed). Resolves true once the file was handed
    * over; the filler then waits for the uploaded image to appear.
@@ -490,6 +497,102 @@ function localImageLabel(src: string, alt: string): string {
   return base || alt.trim() || "未解析本地图片"
 }
 
+type InlineImage = { asset: PublishAssetV1; marker: string }
+
+/** Replaces every body image with its own numbered placeholder paragraph, in document order. */
+function withInlineMarkers(html: string, assets: readonly PublishAssetV1[]): { html: string; images: InlineImage[] } {
+  const byId = new Map(assets.map(asset => [asset.id, asset]))
+  const parsed = new DOMParser().parseFromString(html, "text/html")
+  const images: InlineImage[] = []
+  for (const image of Array.from(parsed.images)) {
+    const match = /^wesight-asset:\/\/([^?#]+)/.exec((image.getAttribute("src") ?? "").trim())
+    const asset = match?.[1] ? byId.get(match[1]) : undefined
+    if (!asset) continue
+    const marker = `［图片 ${images.length + 1}：${asset.fileName}，请在此处手动插入］`
+    images.push({ asset, marker })
+    const note = parsed.createElement("p")
+    note.textContent = marker
+    image.replaceWith(note)
+  }
+  return { html: parsed.body.innerHTML, images }
+}
+
+function inlineMarkdown(markdown: string, images: readonly InlineImage[]): string {
+  let result = markdown
+  for (const { asset, marker } of images) {
+    result = result.replace(new RegExp(`!\\[[^\\]]*\\]\\(wesight-asset://${asset.id}\\)`), marker)
+  }
+  return result
+}
+
+function findTextRange(root: HTMLElement, text: string): Range | null {
+  const owner = root.ownerDocument
+  const walker = owner.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const index = (node.textContent ?? "").indexOf(text)
+    if (index < 0) continue
+    const range = owner.createRange()
+    range.setStart(node, index)
+    range.setEnd(node, index + text.length)
+    return range
+  }
+  return null
+}
+
+function selectRange(root: HTMLElement, range: Range): void {
+  root.focus()
+  const selection = root.ownerDocument.defaultView?.getSelection?.()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  root.ownerDocument.dispatchEvent(new Event("selectionchange"))
+}
+
+/** Removes a placeholder the editor left behind after inserting the image next to it. */
+function removeMarker(root: HTMLElement, marker: string): void {
+  const range = findTextRange(root, marker)
+  if (!range) return
+  selectRange(root, range)
+  if (!execEditorCommand(root, "delete")) range.deleteContents()
+}
+
+/**
+ * Pastes each image file over its placeholder. A placeholder whose upload fails is
+ * left in place, so the user still sees where the image belongs.
+ */
+async function pasteImagesInline(
+  spec: ArticleEditorSpec,
+  body: HTMLElement,
+  context: PrepareDraftContext,
+  images: readonly InlineImage[]
+): Promise<number> {
+  let failed = 0
+  for (const { asset, marker } of images) {
+    const range = findTextRange(body, marker)
+    let url: string | null = null
+    if (range) {
+      try {
+        selectRange(body, range)
+        await sleep(Math.min(100, pasteSettleMs))
+        const previous = snapshotImages(body, true)
+        const file = dataUrlToFile(await context.getAssetData(asset), asset)
+        const pasted = dispatchPaste(body, transfer => transfer.items.add(file), spec.pasteBubbles ?? true)
+        if (pasted.dispatched) url = await waitForNewImage(body, previous, { filter: spec.uploadedImageFilter, editorOnly: true })
+      } catch {
+        url = null
+      }
+    }
+    if (url) {
+      await sleep(Math.min(150, pasteSettleMs))
+      removeMarker(body, marker)
+      context.uploadProgress?.complete(asset)
+    } else {
+      failed += 1
+      context.uploadProgress?.skip?.(asset)
+    }
+  }
+  return failed
+}
+
 function withPlaceholders(html: string, missing: ReadonlyMap<string, PublishAssetV1>): string {
   if (!missing.size && !/<img\b/i.test(html)) return html
   const parsed = new DOMParser().parseFromString(html, "text/html")
@@ -588,9 +691,24 @@ async function prepareArticleDraft(spec: ArticleEditorSpec, context: PrepareDraf
   const limited = truncateTitle(context.task.article.title, config.titleLimit)
   if (limited.truncated) warnings.push(`标题超过${config.shortLabel}上限，已按 ${config.titleLimit} 个字符填充`)
 
+  const assets = referencedAssets(context)
+  if (spec.inlinePasteImages && assets.length) {
+    const inline = withInlineMarkers(context.task.article.html, assets)
+    const sanitized = sanitizePlatformHtml(withPlaceholders(inline.html, new Map()))
+    const html = spec.prepareHtml ? spec.prepareHtml(sanitized) : sanitized
+    fillTitleControl(title, limited.title, { pasteBubbles: spec.pasteBubbles })
+    await fillRichBody(body, html, inlineMarkdown(context.task.article.markdown, inline.images), { pasteBubbles: spec.pasteBubbles })
+    context.reportProgress?.(`正在通过${config.shortLabel}编辑器上传图片`)
+    const failed = await pasteImagesInline(spec, body, context, inline.images)
+    if (failed) {
+      warnings.push(`${failed} 张正文图片未能通过${config.shortLabel}编辑器上传，已在正文中留下“［图片 N：…］”占位，请手动插入`)
+    }
+    warnings.push(...await finishArticleDraft(spec, context, config))
+    return { draftUrl: location.href, warnings }
+  }
+
   const urls = new Map<string, string>()
   const missing = new Map<string, PublishAssetV1>()
-  const assets = referencedAssets(context)
   if (assets.length) {
     // Clear any pre-existing autosaved draft (including stale images) before pre-uploading.
     if (body.ownerDocument === document && (spec.pasteImages || spec.dropImages) && editorHasContent(body)) {
@@ -624,7 +742,17 @@ async function prepareArticleDraft(spec: ArticleEditorSpec, context: PrepareDraf
   const markdown = replaceAssetTokens(markdownPlaceholders(context.task.article.markdown, missing), urls)
   fillTitleControl(title, limited.title, { pasteBubbles: spec.pasteBubbles })
   await fillRichBody(body, html, markdown, { pasteBubbles: spec.pasteBubbles })
+  warnings.push(...await finishArticleDraft(spec, context, config))
+  return { draftUrl: location.href, warnings }
+}
 
+/** Digest, tags, cover and the standing reminders, shared by both body-filling paths. */
+async function finishArticleDraft(
+  spec: ArticleEditorSpec,
+  context: PrepareDraftContext,
+  config: (typeof PLATFORM_CONFIG)[ArticleMediaId]
+): Promise<string[]> {
+  const warnings: string[] = []
   const digest = context.task.article.digest.trim()
   if (digest) {
     const digestControl = spec.digest ? first<HTMLInputElement | HTMLTextAreaElement>(spec.digest) : null
@@ -635,7 +763,7 @@ async function prepareArticleDraft(spec: ArticleEditorSpec, context: PrepareDraf
   warnings.push(...await fillCover(spec, context, config.shortLabel))
   if (context.task.article.original !== false) warnings.push(`原创声明请在${config.shortLabel}编辑页手动确认`)
   warnings.push(...spec.notes)
-  return { draftUrl: location.href, warnings }
+  return warnings
 }
 
 export function createArticleAdapter(spec: ArticleEditorSpec): PlatformAdapter {

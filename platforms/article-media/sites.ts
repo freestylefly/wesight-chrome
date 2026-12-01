@@ -184,9 +184,12 @@ export const zsxqArticleAdapter = createArticleAdapter({
     ...TITLE_FALLBACKS
   ],
   body: ["div.ql-editor[contenteditable='true']", ...BODY_FALLBACKS],
-  imageInputs: TOOLBAR_IMAGE_INPUTS,
-  imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
-  dropImages: true,
+  // The toolbar image button opens the system file picker from an off-DOM input, and
+  // dropped files are ignored. A pasted file goes through 知识星球's own upload
+  // (api.zsxq.com/v2/uploads → 七牛) and is inserted with its data-imageid, so paste each
+  // image at its placeholder after the text is in.
+  inlinePasteImages: true,
+  uploadedImageFilter: url => /^https:\/\/article-images\.zsxq\.com\//i.test(url),
   notes: ["目标星球、标签和是否同步为主题请在知识星球编辑页确认"]
 })
 
