@@ -807,4 +807,93 @@ describe("国内动态 shared behaviour", () => {
     expect(text(document.querySelector("[data-testid='editor']"))).toBe(`${BODY}#AI#世界模型`)
     expect(result.warnings.some(w => /未能确认/.test(w))).toBe(false)
   })
+
+  test("dedao-post fills inline .editor-content.rich-editor and uploads via hidden .pc-multi-file-upload__input", async () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="composer">
+          <div class="editor-content rich-editor" contenteditable="true" data-testid="editor"></div>
+          <div class="pc-multi-file-upload">
+            <input class="pc-multi-file-upload__input" type="file" accept="image/*" multiple style="display: none">
+          </div>
+          <div class="previews"></div>
+        </div>
+      </main>
+    `
+    const input = document.querySelector<HTMLInputElement>("input.pc-multi-file-upload__input")!
+    Object.defineProperty(input, "files", { configurable: true, writable: true, value: null })
+    const uploaded: string[] = []
+    input.addEventListener("change", () => {
+      const previews = document.querySelector(".previews")!
+      for (const file of Array.from(input.files ?? [])) {
+        uploaded.push(file.name)
+        const img = document.createElement("img")
+        img.src = `https://piccdn.igetget.com/${file.name}`
+        previews.appendChild(img)
+      }
+    })
+
+    const complete = vi.fn()
+    await POST_CN_ADAPTERS["dedao-post"].prepareDraft({
+      task: task("dedao-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe(BODY)
+    expect(uploaded).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+  })
+
+  test("maimai-post fills div.peer contenteditable and sequentially uploads across remounted single-file image inputs while ignoring video input", async () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="composer">
+          <div class="peer" contenteditable="true" data-testid="editor"></div>
+          <input type="file" accept="video/mp4">
+          <div class="img-slot"><input type="file" accept="image/*"></div>
+          <div class="previews"></div>
+        </div>
+      </main>
+    `
+    const videoSpy = vi.fn()
+    document.querySelector<HTMLInputElement>("input[accept='video/mp4']")!.addEventListener("change", videoSpy)
+    const uploaded: string[] = []
+    const bindImageInput = (input: HTMLInputElement) => {
+      Object.defineProperty(input, "files", { configurable: true, writable: true, value: null })
+      input.addEventListener("change", () => {
+        const previews = document.querySelector(".previews")!
+        for (const file of Array.from(input.files ?? [])) {
+          uploaded.push(file.name)
+          const img = document.createElement("img")
+          img.src = `https://i9.taou.com/${file.name}`
+          previews.appendChild(img)
+        }
+        // Simulate React remounting a fresh input[type=file] after each single-file upload.
+        const slot = document.querySelector(".img-slot")!
+        slot.innerHTML = `<input type="file" accept="image/*">`
+        bindImageInput(slot.querySelector("input")!)
+      })
+    }
+    bindImageInput(document.querySelector<HTMLInputElement>(".img-slot input")!)
+
+    const complete = vi.fn()
+    await POST_CN_ADAPTERS["maimai-post"].prepareDraft({
+      task: task("maimai-post", 3),
+      getAssetData: async () => "data:image/png;base64,AQID",
+      uploadProgress: { complete, fail: vi.fn() }
+    })
+    expect(videoSpy).not.toHaveBeenCalled()
+    expect(text(document.querySelector("[data-testid='editor']"))).toBe(BODY)
+    expect(uploaded).toEqual(["image-1.png", "image-2.png", "image-3.png"])
+    expect(complete).toHaveBeenCalledTimes(3)
+  })
+
+  test("douban-post detects logged-out accounts.douban.com login iframe", async () => {
+    document.body.innerHTML = `<main><iframe src="https://accounts.douban.com/passport/login_popup"></iframe></main>`
+    await expect(POST_CN_ADAPTERS["douban-post"].detectAccount()).resolves.toMatchObject({ loggedIn: false })
+    await expect(POST_CN_ADAPTERS["douban-post"].prepareDraft({
+      task: task("douban-post", 0),
+      getAssetData: async () => ""
+    })).rejects.toThrow(/请先登录豆瓣/)
+  })
 })

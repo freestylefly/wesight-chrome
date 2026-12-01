@@ -13,5 +13,6 @@ export const doubanPostAdapter = createPostCnAdapter({
   ],
   imageInput: ["input[type='file'][name='image']", ...IMAGE_INPUTS],
   topics: "none",
+  loginSelectors: ["iframe[src*='accounts.douban.com']"],
   loginText: /(?:短信登录\/注册|密码登录|登录豆瓣)/
 })
