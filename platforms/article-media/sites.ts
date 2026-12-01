@@ -13,7 +13,57 @@ import {
   TOOLBAR_IMAGE_INPUTS,
   TOOLBAR_IMAGE_TRIGGERS
 } from "~platforms/article-media/common"
-import { createArticleAdapter, waitFor } from "~platforms/article-media/kit"
+import { createArticleAdapter, safeClick, waitFor } from "~platforms/article-media/kit"
+
+function isElementVisible(element: HTMLElement): boolean {
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    if (current.hidden || current.getAttribute("aria-hidden") === "true") return false
+    const style = window.getComputedStyle(current)
+    if (style.display === "none" || style.visibility === "hidden") return false
+  }
+  return true
+}
+
+/**
+ * 东方财富财富号's toolbar image button listens to `mousedown` (not `click`)
+ * and opens `.dialog_wrapper` with a file input plus a `.btn_confirm` ("插入")
+ * button that becomes visible once upload finishes.
+ */
+async function uploadEastmoneyImage(file: File): Promise<boolean> {
+  const findDialogInput = () => {
+    const dialog = document.querySelector<HTMLElement>(".dialog_wrapper")
+    if (!dialog || !isElementVisible(dialog)) return null
+    return dialog.querySelector<HTMLInputElement>(".upload_btn input[type='file'], input[type='file']")
+  }
+  let input = findDialogInput()
+  if (!input) {
+    const trigger = document.querySelector<HTMLElement>("button.em_icon.em_icon_image, button.em_icon_image")
+    if (!trigger) return false
+    trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    input = await waitFor(findDialogInput, 3_000, 100)
+  }
+  if (!input) return false
+  const transfer = new DataTransfer()
+  transfer.items.add(file)
+  input.files = transfer.files
+  input.dispatchEvent(new Event("change", { bubbles: true }))
+  input.dispatchEvent(new Event("input", { bubbles: true }))
+  const confirm = await waitFor(() => {
+    const button = document.querySelector<HTMLElement>(".dialog_wrapper .btn_confirm")
+    if (!button || !isElementVisible(button)) return null
+    if (button instanceof HTMLButtonElement && button.disabled) return null
+    return button
+  }, 10_000, 150)
+  if (!confirm || !safeClick(confirm)) {
+    safeClick(document.querySelector<HTMLElement>(".dialog_wrapper .close, .dialog_wrapper [class*='close' i]"))
+    return false
+  }
+  await waitFor(() => {
+    const dialog = document.querySelector<HTMLElement>(".dialog_wrapper")
+    return !dialog || !isElementVisible(dialog) ? true : null
+  }, 2_000, 100)
+  return true
+}
 
 function zsxqGroupId(): string | null {
   const fromPath = location.pathname.match(/^\/group\/(\d+)(?:\/|$)/)?.[1]
@@ -182,11 +232,10 @@ export const eastmoneyArticleAdapter = createArticleAdapter({
   loginHosts: ["passport2.eastmoney.com"],
   loginTexts: QR_LOGIN_TEXTS,
   title: ["input[placeholder*='请输入标题']", "textarea[placeholder*='标题']", ...TITLE_FALLBACKS],
-  body: BODY_FALLBACKS,
+  body: [".ProseMirror.cfh_editor_area[contenteditable='true']", ...BODY_FALLBACKS],
   digest: DIGEST_FALLBACKS,
   tags: TAG_FALLBACKS,
-  imageInputs: TOOLBAR_IMAGE_INPUTS,
-  imageTriggers: TOOLBAR_IMAGE_TRIGGERS,
+  uploadImage: uploadEastmoneyImage,
   coverInputs: COVER_FALLBACKS,
   notes: ["关联股票、封面和风险提示请在财富号编辑页确认"]
 })

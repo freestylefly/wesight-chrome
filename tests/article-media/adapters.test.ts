@@ -504,6 +504,56 @@ describe("article-media adapters", () => {
     expect(clicked).toHaveBeenCalledOnce()
     expect(clicked).toHaveBeenCalledWith("图片")
   })
+
+  test("uploads 东方财富 body images via mousedown toolbar trigger and .dialog_wrapper .btn_confirm", async () => {
+    document.body.innerHTML = `
+      <input placeholder="请输入标题">
+      <button type="button" class="em_icon em_icon_image">图片</button>
+      <div class="ProseMirror cfh_editor_area" contenteditable="true"></div>
+      <button type="button">发布</button>`
+    const editor = document.querySelector<HTMLElement>(".cfh_editor_area")!
+    let uploaded = 0
+    document.querySelector(".em_icon_image")!.addEventListener("mousedown", () => {
+      const dialog = document.createElement("div")
+      dialog.className = "dialog_wrapper"
+      const uploadBox = document.createElement("div")
+      uploadBox.className = "upload_btn"
+      const input = document.createElement("input")
+      input.type = "file"
+      input.accept = ".jpg,.png"
+      allowFileAssignment(input)
+      const confirm = document.createElement("button")
+      confirm.className = "btn_confirm"
+      confirm.textContent = "插入"
+      confirm.style.display = "none"
+      input.addEventListener("change", () => {
+        confirm.style.display = "inline-block"
+      })
+      confirm.addEventListener("click", () => {
+        dialog.remove()
+        const img = document.createElement("img")
+        img.src = `https://img.eastmoney.com/fixture-${++uploaded}.jpg`
+        editor.appendChild(img)
+      })
+      uploadBox.appendChild(input)
+      dialog.appendChild(uploadBox)
+      dialog.appendChild(confirm)
+      document.body.appendChild(dialog)
+    })
+
+    const complete = vi.fn()
+    const clicked = guardFinalActions()
+    const result = await ARTICLE_MEDIA_ADAPTERS["eastmoney-article"].prepareDraft(makeContext(makeTask({ images: 2 }), {
+      uploadProgress: { complete, skip: vi.fn(), fail: vi.fn() }
+    }))
+
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(editor.innerHTML).toContain("https://img.eastmoney.com/fixture-1.jpg")
+    expect(editor.innerHTML).toContain("https://img.eastmoney.com/fixture-2.jpg")
+    expect(editor.innerHTML).not.toContain("［图片：")
+    expect(result.warnings.join(" ")).not.toContain("未能通过")
+    expect(clicked).not.toHaveBeenCalled()
+  })
 })
 
 describe("weixin-article", () => {
