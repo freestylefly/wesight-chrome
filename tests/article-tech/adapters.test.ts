@@ -294,10 +294,10 @@ describe("批 1a 技术社区文章 adapters", () => {
     expect(oschinaEditorRoute()).toBeNull()
   })
 
-  test("OSChina clicks top-right avatar to reveal /u/<uid>/blog/ai-write and navigates via editorPending", async () => {
+  test("OSChina clicks top-right avatar inner div to reveal /u/<uid>/blog/ai-write and navigates via editorPending", async () => {
     history.replaceState(null, "", "/")
-    document.body.innerHTML = "<a class='avatar'><div class='avatar-text'>向</div></a>"
-    document.querySelector("a.avatar")!.addEventListener("click", () => {
+    document.body.innerHTML = "<a class='avatar'><div><div class='avatar-text'>向</div></div></a>"
+    document.querySelector("a.avatar > div")!.addEventListener("click", () => {
       const link = document.createElement("a")
       link.href = "https://my.oschina.net/u/987654/blog/ai-write"
       link.textContent = "发布博客/智写"

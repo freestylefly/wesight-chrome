@@ -20,7 +20,7 @@ function sleep(ms: number): Promise<void> {
  * top-right avatar menu (`a.avatar`) is opened. Click it if needed and wait
  * briefly for the write-blog link to appear.
  */
-export async function resolveOschinaEditorRoute(timeoutMs = 5_000): Promise<string | null> {
+export async function resolveOschinaEditorRoute(timeoutMs = 6_000): Promise<string | null> {
   const immediate = oschinaEditorRoute()
   if (immediate) return immediate
 
@@ -30,10 +30,15 @@ export async function resolveOschinaEditorRoute(timeoutMs = 5_000): Promise<stri
     const found = oschinaEditorRoute()
     if (found) return found
     if (!avatarClicked) {
-      const avatar = document.querySelector<HTMLElement>("a.avatar, .avatar-text")
-      if (avatar) {
-        const clickable = avatar.closest<HTMLElement>("a.avatar") ?? avatar
-        clickable.click()
+      // OSChina binds its menu click handler to the inner `a.avatar > div`
+      // (containing `.avatar-text`), not `a.avatar` itself; probe selectors in
+      // priority order (a single comma-separated querySelector returns the
+      // outermost `a.avatar` first in document order!).
+      const target = ["a.avatar .avatar-text", "a.avatar > div", ".avatar-text", "a.avatar"]
+        .map(selector => document.querySelector<HTMLElement>(selector))
+        .find(Boolean)
+      if (target) {
+        target.click()
         avatarClicked = true
       }
     }
