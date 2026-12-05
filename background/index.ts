@@ -39,6 +39,7 @@ import { taskForPlatform } from "~lib/platform-task"
 import { PlatformLoginMonitor } from "~lib/platform-login"
 import { sendTabMessageWithRetry } from "~lib/tab-message"
 import { FILL_IDLE_TIMEOUT_MS, FillWatchdog } from "~lib/fill-watchdog"
+import { addGrantRetry, EditorRedirectCounter, freshGrantRetries, type GrantRetryIntent, RetryDedup } from "~lib/retry-state"
 import { claimNextQueuedPlatforms, DEFAULT_TASK_CONCURRENCY, isSettledPlatformStatus } from "~lib/task-queue"
 import { createTaskTabs, restoreTaskTabs } from "~lib/task-tabs"
 import {
@@ -150,15 +151,7 @@ function traceStatus(
 // An adapter that keeps asking to open the same editor URL is being redirected
 // away from it (expired session, unavailable editor); stop instead of reloading forever.
 const EDITOR_REDIRECT_LIMIT = 2
-const editorRedirects = new Map<string, { url: string; count: number }>()
-
-function editorRedirectRepeated(taskId: string, platformId: PlatformId, url: string): boolean {
-  const key = `${taskId}:${platformId}`
-  const previous = editorRedirects.get(key)
-  const count = previous?.url === url ? previous.count + 1 : 1
-  editorRedirects.set(key, { url, count })
-  return count > EDITOR_REDIRECT_LIMIT
-}
+const editorRedirects = new EditorRedirectCounter(EDITOR_REDIRECT_LIMIT)
 
 const platformLoginMonitor = new PlatformLoginMonitor(async (platformId, account: AccountRecord) => {
   await mutateAccounts(accounts => {
@@ -666,17 +659,28 @@ async function showPermissionPrompt(runtime: RuntimeTask, windowId?: number): Pr
 // Retrying twice in a row would open two editor tabs; the page's own retry and
 // the permissions.onAdded retry below can both fire for one 授权并重试 click.
 const RETRY_DEDUP_MS = 3_000
-const recentRetries = new Map<string, number>()
+const recentRetries = new RetryDedup(RETRY_DEDUP_MS)
 
-/** After the user grants site access, retry every platform that failed for lack of it. */
+/**
+ * After the user grants site access, retry only the platforms whose 授权并重试
+ * click asked for it. Other grants (a new sync's own prompt, 授权并登录) must
+ * not reopen failed platforms of an older task.
+ */
 async function retryGrantedPlatforms(): Promise<void> {
-  const summary = await getTaskSummary()
-  if (!summary) return
-  const failed = (summary.targets ?? []).filter(id => summary.platforms[id]?.status === "failed" && isPermissionFailure(summary.platforms[id]?.message))
-  const missingNow = new Set(await platformsMissingPermission(failed))
-  for (const platformId of failed.filter(id => !missingNow.has(id))) {
-    await retryPlatform(summary.taskId, platformId).catch(error => writeLog("warn", platformId, `授权后自动重试失败：${error instanceof Error ? error.message : String(error)}`))
+  const intents = freshGrantRetries(await getSession<GrantRetryIntent[]>(SESSION_KEYS.grantRetries), Date.now())
+  if (!intents.length) return
+  const missingNow = new Set(await platformsMissingPermission(intents.map(intent => intent.platformId)))
+  const pending: GrantRetryIntent[] = []
+  for (const intent of intents) {
+    if (missingNow.has(intent.platformId)) {
+      pending.push(intent)
+      continue
+    }
+    const state = (await getTaskSummary(intent.taskId))?.platforms[intent.platformId]
+    if (state?.status !== "failed" || !isPermissionFailure(state.message)) continue
+    await retryPlatform(intent.taskId, intent.platformId).catch(error => writeLog("warn", intent.platformId, `授权后自动重试失败：${error instanceof Error ? error.message : String(error)}`))
   }
+  await setSession(SESSION_KEYS.grantRetries, pending)
 }
 
 async function startTask(
@@ -918,9 +922,18 @@ async function startDynamicSync(targets: DynamicPlatformId[], windowId?: number)
 
 async function retryPlatform(taskId: string, platformId: PlatformId): Promise<void> {
   const retryKey = `${taskId}:${platformId}`
-  const lastRetry = recentRetries.get(retryKey)
-  if (lastRetry !== undefined && Date.now() - lastRetry < RETRY_DEDUP_MS) return
-  recentRetries.set(retryKey, Date.now())
+  if (!recentRetries.begin(retryKey)) return
+  try {
+    await reopenPlatform(taskId, platformId, retryKey)
+  } catch (error) {
+    // A retry that stopped early (not signed in, no site access) must not
+    // swallow the user's next click.
+    recentRetries.release(retryKey)
+    throw error
+  }
+}
+
+async function reopenPlatform(taskId: string, platformId: PlatformId, retryKey: string): Promise<void> {
   retryCounts.set(retryKey, (retryCounts.get(retryKey) ?? 0) + 1)
   draftClocks.delete(retryKey)
   void recordDiagnostic("info", "event", platformId, `重试第 ${retryCounts.get(retryKey)} 次`)
@@ -1008,7 +1021,7 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 async function handleMessage(message: ExtensionRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
-  if (["WESIGHT_LOGIN", "WESIGHT_LOGOUT", "START_COMPOSE_SYNC", "START_DYNAMIC_SYNC", "GET_PUBLISH_STATE", "OPEN_PLATFORM_LOGIN", "GET_DIAGNOSTICS", "RUN_SELF_CHECK", "CLEAR_DIAGNOSTICS"].includes(message.type)
+  if (["WESIGHT_LOGIN", "WESIGHT_LOGOUT", "START_COMPOSE_SYNC", "START_DYNAMIC_SYNC", "GET_PUBLISH_STATE", "OPEN_PLATFORM_LOGIN", "GET_DIAGNOSTICS", "RUN_SELF_CHECK", "CLEAR_DIAGNOSTICS", "EXPECT_GRANT_RETRY"].includes(message.type)
     && !sender.url?.startsWith(chrome.runtime.getURL(""))) throw new Error("请求来源无效")
   switch (message.type) {
     case "CONNECT_BRIDGE": {
@@ -1066,8 +1079,14 @@ async function handleMessage(message: ExtensionRequest, sender: chrome.runtime.M
     case "OPEN_PUBLISH_CENTER":
       await openPublishCenter(sender.tab?.windowId)
       return true
+    case "EXPECT_GRANT_RETRY":
+      await setSession(SESSION_KEYS.grantRetries, addGrantRetry(
+        await getSession<GrantRetryIntent[]>(SESSION_KEYS.grantRetries),
+        { taskId: message.taskId, platformId: message.platformId, at: Date.now() }
+      ))
+      return true
     case "RETRY_PLATFORM":
-      editorRedirects.delete(`${message.taskId}:${message.platformId}`)
+      editorRedirects.reset(`${message.taskId}:${message.platformId}`)
       await retryPlatform(message.taskId, message.platformId)
       return true
     case "OPEN_TASK_TABS":
@@ -1115,7 +1134,10 @@ async function handleMessage(message: ExtensionRequest, sender: chrome.runtime.M
     }
     case "PLATFORM_RESULT": {
       const runtime = await ensureRuntime(message.taskId)
-      if (message.editorPending && message.draftUrl && editorRedirectRepeated(message.taskId, message.platformId, message.draftUrl)) {
+      const redirectKey = `${message.taskId}:${message.platformId}`
+      // Reaching the editor ends a redirect chain; later reloads start counting again.
+      if (!message.editorPending) editorRedirects.reset(redirectKey)
+      if (message.editorPending && message.draftUrl && editorRedirects.repeated(redirectKey, message.draftUrl)) {
         const failure = `${PLATFORM_CONFIG[message.platformId].shortLabel}编辑页多次跳转失败，请手动打开编辑页后点重试`
         await reportStatus(runtime, message.platformId, "failed", { tabId: sender.tab?.id, message: failure })
         await recordDiagnostic("error", "event", message.platformId, "编辑页重定向循环", {

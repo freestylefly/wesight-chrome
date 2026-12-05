@@ -16,6 +16,7 @@ export type ExtensionRequest =
   | { type: "OPEN_PLATFORM_TAB"; taskId: string; platformId: PlatformId }
   | { type: "OPEN_PUBLISH_CENTER" }
   | { type: "RETRY_PLATFORM"; taskId: string; platformId: PlatformId }
+  | { type: "EXPECT_GRANT_RETRY"; taskId: string; platformId: PlatformId }
   | { type: "OPEN_TASK_TABS"; taskId: string }
   | { type: "PLATFORM_PAGE_READY"; platformId: PlatformId; url: string }
   | { type: "PLATFORM_RESULT"; taskId: string; platformId: PlatformId; warnings: string[]; draftUrl?: string; editorPending?: boolean }

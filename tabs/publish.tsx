@@ -612,6 +612,9 @@ function App() {
     const activeTask = mode === "dynamic" ? center?.currentTask : task
     if (!activeTask) return
     // Retrying is a click in this page, so it can still ask Chrome for site access.
+    // Tell the background first (without awaiting, to keep the user gesture) so a
+    // grant retries this platform even if the page closes.
+    if (action === "retry") void chrome.runtime.sendMessage({ type: "EXPECT_GRANT_RETRY", taskId: activeTask.taskId, platformId } satisfies ExtensionRequest).catch(() => undefined)
     if (action === "retry" && !(await requestPlatformPermissions([platformId]).catch(() => false))) {
       setNotice({ tone: "error", text: `需要允许访问${PLATFORM_CONFIG[platformId].shortLabel}后才能重试` })
       return

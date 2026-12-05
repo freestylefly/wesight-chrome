@@ -66,7 +66,9 @@ function App() {
     const task = state?.currentTask
     if (!task) return
     // Ask for site access from this click; if the prompt closes the popup, the
-    // background retries the platform as soon as access is granted.
+    // background retries the platform as soon as access is granted. The intent
+    // is sent without awaiting it so the click still counts as a user gesture.
+    void chrome.runtime.sendMessage({ type: "EXPECT_GRANT_RETRY", taskId: task.taskId, platformId } satisfies ExtensionRequest).catch(() => undefined)
     if (!(await requestPlatformPermissions([platformId]).catch(() => false))) {
       setError(`需要允许访问${PLATFORM_CONFIG[platformId].shortLabel}后才能重试`)
       return
