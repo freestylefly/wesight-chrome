@@ -128,5 +128,83 @@ export function readAccountPage(platformId: PlatformId): AccountRecord {
     const name = text ?? avatar ?? href
     return name ? { state: "logged_in", name } : unknown
   }
+  if (platformId === "sspai-article" && host === "sspai.com") {
+    if (/^\/(?:login|signin|signup)(?:\/|$)/i.test(location.pathname) || loginFormVisible()) return { state: "login_required" }
+    const headerAvatar = firstVisible("header img[alt][src], #app-head img[alt][src], .comp__SsCustomHeader img[alt][src]")
+    const headerName = headerAvatar?.getAttribute("alt")?.trim()
+    if (headerName && !/^(?:首页|少数派|logo|avatar)$/i.test(headerName)) {
+      return { state: "logged_in", name: headerName, avatar: imageUrl(headerAvatar) }
+    }
+    try {
+      const raw = localStorage.getItem("SsUserInfo")
+      if (raw) {
+        const info = JSON.parse(raw) as { nickname?: unknown; avatar?: unknown }
+        const nick = typeof info.nickname === "string" && info.nickname.trim() ? info.nickname.trim() : undefined
+        const avatar = typeof info.avatar === "string" && /^https?:\/\//i.test(info.avatar) ? info.avatar : undefined
+        if (nick) return { state: "logged_in", name: nick, ...(avatar ? { avatar } : {}) }
+      }
+    } catch { /* ignore malformed storage */ }
+    const loginBtn = Array.from(document.querySelectorAll("header a, header button, #app-head a, #app-head button"))
+      .some(el => visible(el) && /^(?:登录|登录\s*\/\s*注册|注册|立即登录)$/.test(compact(el)))
+    return loginBtn ? { state: "login_required" } : unknown
+  }
+  if ((platformId === "zsxq-article" || platformId === "zsxq-post") && host === "wx.zsxq.com") {
+    if (/^\/login(?:\/|$)/i.test(location.pathname) || Boolean(firstVisible(".login-container")) || loginFormVisible()) {
+      return { state: "login_required" }
+    }
+    const signedInRoute = /^\/(?:group|article|dweb2\/index\/group)(?:\/|$)/i.test(location.pathname)
+    const hasAccountUi = Boolean(firstVisible(".user-info, .ql-editor[contenteditable='true']"))
+      || Array.from(document.querySelectorAll("a, button, div, span")).some(el => el.children.length === 0 && compact(el) === "退出登录")
+    if (signedInRoute || hasAccountUi) {
+      try {
+        const nick = localStorage.getItem("user_name")?.trim()
+        const rawAvatar = localStorage.getItem("avatar_url")?.trim()
+        const avatar = rawAvatar && /^https?:\/\//i.test(rawAvatar) ? rawAvatar : undefined
+        if (nick) return { state: "logged_in", name: nick, ...(avatar ? { avatar } : {}) }
+      } catch { /* ignore storage errors */ }
+      if (signedInRoute) return { state: "logged_in" }
+    }
+    return unknown
+  }
+  if (platformId === "topnews-article" && host === "mp.topnews.cn") {
+    if (/^#\/login/i.test(location.hash) || loginFormVisible()) return { state: "login_required" }
+    try {
+      const hasToken = Boolean(localStorage.getItem("token")?.trim())
+      const nick = localStorage.getItem("u_nickname")?.trim()
+      const rawAvatar = localStorage.getItem("u_avatar")?.trim()
+      const avatar = rawAvatar && /^https?:\/\//i.test(rawAvatar) ? rawAvatar : undefined
+      if (hasToken && nick) return { state: "logged_in", name: nick, ...(avatar ? { avatar } : {}) }
+    } catch { /* ignore storage errors */ }
+    return unknown
+  }
+  if (platformId === "eastmoney-article" && (host === "mp.eastmoney.com" || host === "passport2.eastmoney.com")) {
+    if (host === "passport2.eastmoney.com" || loginFormVisible()) return { state: "login_required" }
+    const nickEl = firstVisible(".header-right .user-info .nick-name, .user-info .nick-name, .nick-name")
+    const nick = nickEl ? compact(nickEl) : ""
+    if (nick && !/^(?:登录|请登录)$/.test(nick)) return { state: "logged_in", name: nick }
+    return unknown
+  }
+  if (platformId === "volcengine-article" && (host === "developer.volcengine.com" || host === "console.volcengine.com")) {
+    if (host === "console.volcengine.com" || /^\/(?:auth|login)/i.test(location.pathname) || loginFormVisible()) {
+      return { state: "login_required" }
+    }
+    const titleInput = firstVisible("input[placeholder*='标题'], textarea[placeholder*='标题']")
+    const editor = firstVisible(".bytemd-editor, .CodeMirror, .cm-content, .ProseMirror[contenteditable='true']")
+    if (titleInput || editor) return { state: "logged_in" }
+    return unknown
+  }
+  if (platformId === "oschina-article" && (host === "my.oschina.net" || host === "www.oschina.net")) {
+    if (/\/home\/login(?:[/?#]|$)/i.test(location.pathname) || loginFormVisible()) return { state: "login_required" }
+    const avatarLink = firstVisible("a.avatar")
+    if (avatarLink) {
+      const avatar = imageUrl(firstVisible("img[src]", avatarLink))
+      const textName = compact(avatarLink)
+      const name = textName && textName.length <= 40 && !/^(?:登录|注册)$/.test(textName) ? textName : undefined
+      return { state: "logged_in", ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) }
+    }
+    const loginBtn = Array.from(document.querySelectorAll("header a, header button, .header a, .header button"))
+      .some(el => visible(el) && /^(?:登录|注册|登录\s*\/\s*注册)$/.test(compact(el)))
+    return loginBtn ? { state: "login_required" } : unknown
+  }
   return unknown
 }

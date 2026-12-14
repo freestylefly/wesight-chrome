@@ -81,8 +81,16 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined
 }
 
+function httpsUrl(value: unknown): string | undefined {
+  const raw = text(value)
+  if (!raw) return undefined
+  if (raw.startsWith("//")) return `https:${raw}`
+  return /^https?:\/\//i.test(raw) ? raw : undefined
+}
+
 function loggedIn(name?: string, avatar?: string): AccountRecord {
-  return { state: "logged_in", ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) }
+  const normalizedAvatar = httpsUrl(avatar)
+  return { state: "logged_in", ...(name ? { name } : {}), ...(normalizedAvatar ? { avatar: normalizedAvatar } : {}) }
 }
 
 const LOGIN_REQUIRED: AccountRecord = { state: "login_required" }
@@ -92,7 +100,13 @@ const PAGE_PATTERNS: Partial<Record<PlatformId, string[]>> = {
   "weibo-article": ["https://weibo.com/*", "https://www.weibo.com/*"],
   "x-article": ["https://x.com/*", "https://twitter.com/*"],
   xiaohongshu: ["https://creator.xiaohongshu.com/*"],
-  "jike-post": ["https://web.okjike.com/*"]
+  "jike-post": ["https://web.okjike.com/*"],
+  "sspai-article": ["https://sspai.com/*"],
+  "zsxq-article": ["https://wx.zsxq.com/*"],
+  "topnews-article": ["https://mp.topnews.cn/*"],
+  "eastmoney-article": ["https://mp.eastmoney.com/*", "https://passport2.eastmoney.com/*"],
+  "volcengine-article": ["https://developer.volcengine.com/*", "https://console.volcengine.com/*"],
+  "oschina-article": ["https://my.oschina.net/*", "https://www.oschina.net/*"]
 }
 
 async function readAccountTab(platformId: PlatformId, tabId: number, timeoutMs = 2_000): Promise<{ account: AccountRecord; failed: boolean }> {
@@ -121,7 +135,13 @@ async function probeOpenPages(platformId: PlatformId): Promise<AccountRecord> {
 const SESSION_HOME = {
   "jike-post": "https://web.okjike.com/",
   xiaohongshu: "https://creator.xiaohongshu.com/new/home",
-  "x-article": "https://x.com/home"
+  "x-article": "https://x.com/home",
+  "sspai-article": "https://sspai.com/write",
+  "zsxq-article": "https://wx.zsxq.com/",
+  "topnews-article": "https://mp.topnews.cn/#/scriptWrite",
+  "eastmoney-article": "https://mp.eastmoney.com/collect/pc_article/index.html",
+  "volcengine-article": "https://developer.volcengine.com/articles/draft",
+  "oschina-article": "https://my.oschina.net/"
 } as const
 
 type SessionPagePlatform = keyof typeof SESSION_HOME
@@ -131,6 +151,9 @@ function isSessionPage(platformId: SessionPagePlatform, url: string | undefined)
     if (!url) return false
     const parsed = new URL(url)
     if (platformId === "x-article") return ["https://x.com", "https://twitter.com"].includes(parsed.origin)
+    if (platformId === "eastmoney-article") return ["https://mp.eastmoney.com", "https://passport2.eastmoney.com"].includes(parsed.origin)
+    if (platformId === "volcengine-article") return ["https://developer.volcengine.com", "https://console.volcengine.com"].includes(parsed.origin)
+    if (platformId === "oschina-article") return ["https://my.oschina.net", "https://www.oschina.net"].includes(parsed.origin)
     return parsed.origin === new URL(SESSION_HOME[platformId]).origin
   } catch { return false }
 }
@@ -251,7 +274,83 @@ export function parseWoshipmUserId(html: string): string | null | undefined {
   return id === "0" ? null : id
 }
 
+/** 腾讯云开发者社区: SSR page embeds the signed-in owner block with `nickname`, `avatarUrl` and `qcloudUin`. */
+export function parseTencentCloudAccount(html: string): AccountRecord {
+  const match = /"avatarUrl"\s*:\s*"([^"]*)"[\s\S]{0,600}?"nickname"\s*:\s*"([^"]+)"[\s\S]{0,400}?"qcloudUin"\s*:\s*"(\d+)"/.exec(html)
+  if (match?.[2] && match[3]) return loggedIn(match[2], match[1])
+  return { state: "unknown" }
+}
+
+/** 大鱼号: SSR editor embeds `globalConfig = {..."weMediaName":"...","wmAvator":"...","isLogin":true...}`. */
+export function parseDayuAccount(html: string): AccountRecord {
+  const name = text(/"weMediaName"\s*:\s*"([^"]+)"/.exec(html)?.[1])
+  if (name) return loggedIn(name, /"wmAvator"\s*:\s*"([^"]+)"/.exec(html)?.[1])
+  if (/"isLogin"\s*:\s*false\b/.test(html)) return LOGIN_REQUIRED
+  return { state: "unknown" }
+}
+
+/** 什么值得买: SSR `/tougao/` renders `<a ... class="author-title">昵称</a>` when signed in. */
+export function parseSmzdmAccount(html: string): AccountRecord {
+  const name = text(/<a\b[^>]*\bclass="[^"]*\bauthor-title\b[^"]*"[^>]*>([^<]+)<\/a>/i.exec(html)?.[1])
+  if (name) return loggedIn(name)
+  return { state: "unknown" }
+}
+
 const PROBES: Partial<Record<PlatformId, Probe>> = {
+  async "tencentcloud-article"(get) {
+    const { body, url } = await get("https://cloud.tencent.com/developer/article/write-new")
+    if (LOGIN_URL_PATTERN.test(url)) return LOGIN_REQUIRED
+    return typeof body === "string" ? parseTencentCloudAccount(body) : { state: "unknown" }
+  },
+  async "baijiahao-article"(get) {
+    const { status, body, url } = await get("https://baijiahao.baidu.com/builder/app/appinfo")
+    if (status === 401 || status === 403 || LOGIN_URL_PATTERN.test(url) || /\/builder\/theme\/bjh\/login/i.test(url)) {
+      return LOGIN_REQUIRED
+    }
+    const root = record(body)
+    const user = record(record(root.data).user)
+    const name = text(user.name)
+    if (name) return loggedIn(name, httpsUrl(user.avatar))
+    const errno = Number(root.errno)
+    if (Number.isFinite(errno) && errno !== 0) return LOGIN_REQUIRED
+    return { state: "unknown" }
+  },
+  async "xueqiu-article"(get) {
+    const { status, body, url } = await get("https://mp.xueqiu.com/xq/statuses/original/show.json")
+    if (status === 400 || status === 401 || status === 403 || LOGIN_URL_PATTERN.test(url)) return LOGIN_REQUIRED
+    const root = record(body)
+    const user = record(root.user)
+    const name = text(user.screen_name) ?? text(user.name)
+    if (name) {
+      const domain = text(user.photo_domain)
+      const firstPhoto = text(user.profile_image_url)?.split(",")[0]?.trim()
+      const avatar = firstPhoto ? httpsUrl(firstPhoto.startsWith("http") || firstPhoto.startsWith("//") ? firstPhoto : domain ? `${domain}${firstPhoto}` : firstPhoto) : undefined
+      return loggedIn(name, avatar)
+    }
+    const code = String(root.error_code ?? "")
+    return code === "400016" || code === "400013" ? LOGIN_REQUIRED : { state: "unknown" }
+  },
+  async "dayu-article"(get) {
+    const { status, body, url } = await get("https://mp.dayu.com/dashboard/article/write")
+    if (status === 401 || status === 403 || LOGIN_URL_PATTERN.test(url)) return LOGIN_REQUIRED
+    return typeof body === "string" ? parseDayuAccount(body) : { state: "unknown" }
+  },
+  async "smzdm-article"(get) {
+    const { status, body, url } = await get("https://post.smzdm.com/tougao/")
+    if (status === 401 || status === 403 || LOGIN_URL_PATTERN.test(url)) return LOGIN_REQUIRED
+    return typeof body === "string" ? parseSmzdmAccount(body) : { state: "unknown" }
+  },
+  async "autohome-article"(get) {
+    const target = "https://creator.autohome.com.cn/web/publish/long"
+    const { status, body, url } = await get(target)
+    if (status === 401 || status === 403 || LOGIN_URL_PATTERN.test(url)) return LOGIN_REQUIRED
+    if (status === 200 && new URL(url).hostname === "creator.autohome.com.cn") {
+      const html = typeof body === "string" ? body : ""
+      const name = text(/"(?:nickName|nickname|userName|authorName)"\s*:\s*"([^"]+)"/.exec(html)?.[1])
+      return loggedIn(name)
+    }
+    return { state: "unknown" }
+  },
   async "woshipm-article"(get) {
     const home = await get("https://www.woshipm.com/")
     const uid = typeof home.body === "string" ? parseWoshipmUserId(home.body) : undefined
@@ -331,7 +430,8 @@ function pathValue(value: unknown, path: string): unknown {
 
 /** Generic JSON probe declared in a platform's catalog entry. */
 export async function catalogProbe(probe: NonNullable<PlatformDefinition["account"]>, get: Getter = getJson): Promise<AccountRecord> {
-  const { status, body } = await get(probe.url)
+  const { status, body, url: finalUrl } = await get(probe.url)
+  if (finalUrl !== probe.url && LOGIN_URL_PATTERN.test(finalUrl)) return LOGIN_REQUIRED
   const name = probe.name ? text(pathValue(body, probe.name)) : undefined
   if (name) return loggedIn(name, probe.avatar ? text(pathValue(body, probe.avatar)) : undefined)
   const code = probe.loggedOut ? pathValue(body, probe.loggedOut.path) : undefined
@@ -360,7 +460,17 @@ export interface AccountProbeResult {
 }
 
 const pending = new Map<PlatformId, Promise<AccountProbeResult>>()
-const SESSION_PAGE_PLATFORMS: readonly PlatformId[] = ["jike-post", "xiaohongshu", "x-article"]
+const SESSION_PAGE_PLATFORMS: readonly PlatformId[] = [
+  "jike-post",
+  "xiaohongshu",
+  "x-article",
+  "sspai-article",
+  "zsxq-article",
+  "topnews-article",
+  "eastmoney-article",
+  "volcengine-article",
+  "oschina-article"
+]
 
 async function probe(platformId: PlatformId): Promise<AccountProbeResult> {
   const trace: ProbeTrace = { method: "none", steps: [] }

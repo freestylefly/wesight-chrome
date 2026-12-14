@@ -208,4 +208,54 @@ describe("read-only account identity from existing pages", () => {
     document.body.innerHTML = '<header><div class="user-info"><img src="https://example.com/self.jpg"><span class="user-name">缓存账号</span></div></header><form role="dialog"><p>手机号登录</p><input type="tel"><button>登录</button></form>'
     expect(readAccountPage(platformId)).toEqual({ state: "login_required" })
   })
+  test("reads sspai, zsxq, topnews and eastmoney accounts from session pages", () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      clear: () => { store.clear() }
+    })
+
+    vi.stubGlobal("location", new URL("https://sspai.com/write"))
+    document.body.innerHTML = '<header id="app-head"><img alt="苍何" src="https://cdnfile.sspai.com/a.jpg"></header>'
+    expect(readAccountPage("sspai-article")).toEqual({ state: "logged_in", name: "苍何", avatar: "https://cdnfile.sspai.com/a.jpg" })
+    document.body.innerHTML = '<header id="app-head"><a href="/login">登录</a></header>'
+    expect(readAccountPage("sspai-article")).toEqual({ state: "login_required" })
+
+    vi.stubGlobal("location", new URL("https://wx.zsxq.com/group/12345"))
+    store.set("user_name", "苍何")
+    store.set("avatar_url", "https://images.zsxq.com/a.jpg")
+    document.body.innerHTML = '<div class="user-info"><span>退出登录</span></div>'
+    expect(readAccountPage("zsxq-article")).toEqual({ state: "logged_in", name: "苍何", avatar: "https://images.zsxq.com/a.jpg" })
+    vi.stubGlobal("location", new URL("https://wx.zsxq.com/login"))
+    expect(readAccountPage("zsxq-article")).toEqual({ state: "login_required" })
+    store.clear()
+
+    vi.stubGlobal("location", new URL("https://mp.topnews.cn/#/scriptWrite"))
+    store.set("token", "t")
+    store.set("u_nickname", "顶端作者")
+    store.set("u_avatar", "https://obs.dingxinwen.cn/a.png")
+    expect(readAccountPage("topnews-article")).toEqual({ state: "logged_in", name: "顶端作者", avatar: "https://obs.dingxinwen.cn/a.png" })
+    vi.stubGlobal("location", new URL("https://mp.topnews.cn/#/login"))
+    expect(readAccountPage("topnews-article")).toEqual({ state: "login_required" })
+    store.clear()
+
+    vi.stubGlobal("location", new URL("https://mp.eastmoney.com/collect/pc_article/index.html"))
+    document.body.innerHTML = '<div class="header-right"><div class="user-info"><a class="nick-name">股友f2Sm8C</a></div></div>'
+    expect(readAccountPage("eastmoney-article")).toEqual({ state: "logged_in", name: "股友f2Sm8C" })
+    vi.stubGlobal("location", new URL("https://passport2.eastmoney.com/pub/login"))
+    expect(readAccountPage("eastmoney-article")).toEqual({ state: "login_required" })
+
+    vi.stubGlobal("location", new URL("https://developer.volcengine.com/articles/draft"))
+    document.body.innerHTML = '<input placeholder="请输入标题">'
+    expect(readAccountPage("volcengine-article")).toEqual({ state: "logged_in" })
+    vi.stubGlobal("location", new URL("https://console.volcengine.com/auth/login"))
+    expect(readAccountPage("volcengine-article")).toEqual({ state: "login_required" })
+
+    vi.stubGlobal("location", new URL("https://my.oschina.net/"))
+    document.body.innerHTML = '<a class="avatar"><img src="https://oscimg.oschina.net/a.jpg"></a>'
+    expect(readAccountPage("oschina-article")).toEqual({ state: "logged_in", avatar: "https://oscimg.oschina.net/a.jpg" })
+    document.body.innerHTML = '<header><a href="/home/login">登录</a></header>'
+    expect(readAccountPage("oschina-article")).toEqual({ state: "login_required" })
+  })
 })

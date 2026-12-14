@@ -86,7 +86,7 @@ export const POST_CN_PLATFORMS = [
   },
   {
     id: "baijiahao-post", group: "post", label: "百家号动态", shortLabel: "百家号动态", editorUrl: "https://baijiahao.baidu.com/builder/rc/edit?type=events",
-    titleLimit: 1000, accountKey: "baijiahao", hosts: ["baijiahao.baidu.com"],
+    titleLimit: 1000, accountKey: "baijiahao", hosts: ["baijiahao.baidu.com", "passport.baidu.com"],
     paths: ["^/builder/rc/edit\\?(?:.*&)?type=events(?:&|$)"],
     permission: "optional", stage: "beta", media: { images: 9, video: false }, textLimit: 1000,
     brand: { glyph: "百", color: "#2468f2", caption: "话题需在百家号页面手动添加" }

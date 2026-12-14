@@ -1,4 +1,4 @@
-import { assignAccount, parse51ctoAccount, parseWeiboAccount, probeAccount } from "~lib/accounts"
+import { assignAccount, parse51ctoAccount, parseDayuAccount, parseSmzdmAccount, parseTencentCloudAccount, parseWeiboAccount, probeAccount } from "~lib/accounts"
 import type { AccountStateMap } from "~lib/storage"
 import { PLATFORM_IDS } from "~types/protocol"
 
@@ -48,9 +48,11 @@ describe("browser account probes", () => {
     vi.mocked(fetch).mockResolvedValue(redirected("https://mp.weixin.qq.com/", "<html>login</html>"))
     expect(await probeAccount("weixin-article")).toMatchObject({ state: "login_required" })
   })
-  test("reads the 懂车号 media account and the 阿里云 signed-out code", async () => {
+  test("reads the 懂车号 media account and the 阿里云 account state", async () => {
     vi.mocked(fetch).mockResolvedValue(json({ status: 0, data: { media: { name: "向明", https_avatar_url: "https://example.com/d.png" }, user: { screen_name: "用户1" } } }))
     expect(await probeAccount("dongchedi-article")).toMatchObject({ state: "logged_in", name: "向明" })
+    vi.mocked(fetch).mockResolvedValue(json({ success: true, code: "200", data: { nickname: "苍何", avatar: "https://example.com/aliyun.png" } }))
+    expect(await probeAccount("aliyun-article")).toMatchObject({ state: "logged_in", name: "苍何", avatar: "https://example.com/aliyun.png" })
     vi.mocked(fetch).mockResolvedValue(json({ code: "40001", message: "用户未登录或登录已失效", success: false }))
     expect(await probeAccount("aliyun-article")).toMatchObject({ state: "login_required" })
   })
@@ -75,6 +77,52 @@ describe("browser account probes", () => {
     vi.mocked(fetch).mockResolvedValue(json({ status_code: 0, user: { nickname: "抖音作者", avatar_thumb: { url_list: ["https://example.com/a.jpg"] } } }))
     expect(await probeAccount("douyin-article")).toMatchObject({ state: "logged_in", name: "抖音作者", avatar: "https://example.com/a.jpg" })
     expect(fetch).toHaveBeenCalledWith("https://creator.douyin.com/web/api/media/user/info/", expect.anything())
+  })
+  test("reads Jianshu, Netease and QQ accounts through catalog probes", async () => {
+    vi.mocked(fetch).mockResolvedValue(json({ id: 1, nickname: "苍何", avatar: "https://example.com/j.png" }))
+    expect(await probeAccount("jianshu-article")).toMatchObject({ state: "logged_in", name: "苍何", avatar: "https://example.com/j.png" })
+    vi.mocked(fetch).mockResolvedValue(redirected("https://www.jianshu.com/sign_in"))
+    expect(await probeAccount("jianshu-article")).toMatchObject({ state: "login_required" })
+    vi.mocked(fetch).mockResolvedValue(json({ code: 1, data: { tname: "苍何", icon: "https://example.com/n.png" } }))
+    expect(await probeAccount("netease-article")).toMatchObject({ state: "logged_in", name: "苍何", avatar: "https://example.com/n.png" })
+    vi.mocked(fetch).mockResolvedValue(json({ response: { code: 0, msg: "suc" }, data: { cpInfo: { mediaName: "苍何AI", header: "https://inews.gtimg.com/a.png" } } }))
+    expect(await probeAccount("qq-article")).toMatchObject({ state: "logged_in", name: "苍何AI", avatar: "https://inews.gtimg.com/a.png" })
+    vi.mocked(fetch).mockResolvedValue(redirected("https://om.qq.com/userAuth/index"))
+    expect(await probeAccount("qq-article")).toMatchObject({ state: "login_required" })
+  })
+  test("reads Tencent Cloud, Baijiahao, Xueqiu, Dayu, SMZDM and Autohome accounts", async () => {
+    const tcHtml = `<html><script>window.__STATE__={"avatarUrl":"https://ask.qcloudimg.com/avatar/4370283/a.png","nickname":"用户4370283","qcloudUin":"100008874375","isOwner":true};</script></html>`
+    expect(parseTencentCloudAccount(tcHtml)).toEqual({ state: "logged_in", name: "用户4370283", avatar: "https://ask.qcloudimg.com/avatar/4370283/a.png" })
+    vi.mocked(fetch).mockResolvedValue(redirected("https://cloud.tencent.com/developer/article/write-new", tcHtml))
+    expect(await probeAccount("tencentcloud-article")).toMatchObject({ state: "logged_in", name: "用户4370283" })
+    vi.mocked(fetch).mockResolvedValue(redirected("https://cloud.tencent.com/login?s_url=x"))
+    expect(await probeAccount("tencentcloud-article")).toMatchObject({ state: "login_required" })
+
+    vi.mocked(fetch).mockResolvedValue(json({ errno: 0, data: { user: { name: "苍何", avatar: "//pic.rmb.bdstatic.com/a.jpg" } } }))
+    expect(await probeAccount("baijiahao-article")).toMatchObject({ state: "logged_in", name: "苍何", avatar: "https://pic.rmb.bdstatic.com/a.jpg" })
+    vi.mocked(fetch).mockResolvedValue(json({ errno: 10000013, errmsg: "登录已过期" }))
+    expect(await probeAccount("baijiahao-article")).toMatchObject({ state: "login_required" })
+
+    vi.mocked(fetch).mockResolvedValue(json({ user: { screen_name: "雪球作者", photo_domain: "//xavatar.imedao.com/", profile_image_url: "a.png,b.png" } }))
+    expect(await probeAccount("xueqiu-article")).toMatchObject({ state: "logged_in", name: "雪球作者", avatar: "https://xavatar.imedao.com/a.png" })
+    vi.mocked(fetch).mockResolvedValue(json({ error_code: "400016" }, 400))
+    expect(await probeAccount("xueqiu-article")).toMatchObject({ state: "login_required" })
+
+    const dayuHtml = `globalConfig = {"weMediaName":"苍何","wmAvator":"//image.uc.cn/a.png","isLogin":true};`
+    expect(parseDayuAccount(dayuHtml)).toEqual({ state: "logged_in", name: "苍何", avatar: "https://image.uc.cn/a.png" })
+    expect(parseDayuAccount(`globalConfig = {"isLogin":false};`)).toEqual({ state: "login_required" })
+    vi.mocked(fetch).mockResolvedValue(redirected("https://mp.dayu.com/dashboard/article/write", dayuHtml))
+    expect(await probeAccount("dayu-article")).toMatchObject({ state: "logged_in", name: "苍何" })
+
+    const smzdmHtml = `<h2><a href="//zhiyou.smzdm.com/user/" class="author-title">苍何</a></h2>`
+    expect(parseSmzdmAccount(smzdmHtml)).toEqual({ state: "logged_in", name: "苍何" })
+    vi.mocked(fetch).mockResolvedValue(redirected("https://post.smzdm.com/tougao/", smzdmHtml))
+    expect(await probeAccount("smzdm-article")).toMatchObject({ state: "logged_in", name: "苍何" })
+
+    vi.mocked(fetch).mockResolvedValue(redirected("https://creator.autohome.com.cn/web/publish/long", `<html><script>{"nickName":"车家作者"}</script></html>`))
+    expect(await probeAccount("autohome-article")).toMatchObject({ state: "logged_in", name: "车家作者" })
+    vi.mocked(fetch).mockResolvedValue(redirected("https://account.autohome.com.cn/?backurl=x"))
+    expect(await probeAccount("autohome-article")).toMatchObject({ state: "login_required" })
   })
   test("reads the InfoQ account through the catalog probe", async () => {
     vi.mocked(fetch).mockResolvedValue(json({ code: 0, data: { nick: "InfoQ 作者", avatar: "https://example.com/q.png" } }))

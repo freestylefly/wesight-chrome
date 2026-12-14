@@ -17,7 +17,7 @@ export const ARTICLE_MEDIA_PLATFORMS = [
   },
   {
     id: "qq-article", group: "article", label: "企鹅号文章", shortLabel: "企鹅号",
-    loginCheckUrl: "https://om.qq.com/main/creation/article",
+    account: { url: "https://om.qq.com/maccountsetting/basicinfo/", name: "data.cpInfo.mediaName", avatar: "data.cpInfo.header", loggedOut: { path: "response.code", values: [-1, 1001, 10001, 401, 403] } },
     editorUrl: "https://om.qq.com/main/creation/article",
     titleLimit: 30, accountKey: "qq", hosts: ["om.qq.com"], paths: ["^/main/creation/article(?:/|$)"],
     permission: "optional", stage: "beta",
@@ -33,7 +33,7 @@ export const ARTICLE_MEDIA_PLATFORMS = [
   },
   {
     id: "netease-article", group: "article", label: "网易号文章", shortLabel: "网易号",
-    loginCheckUrl: "https://mp.163.com/",
+    account: { url: "https://mp.163.com/wemedia/navinfo.do", name: "data.tname", avatar: "data.icon", loggedOut: { path: "code", values: [-1, 401, 403, 10001] } },
     editorUrl: "https://mp.163.com/#/article-publish",
     titleLimit: 30, accountKey: "netease", hosts: ["mp.163.com"], permission: "optional", stage: "beta",
     brand: { glyph: "网", color: "#e60026" }

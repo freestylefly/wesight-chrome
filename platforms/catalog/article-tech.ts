@@ -27,7 +27,7 @@ export const ARTICLE_TECH_PLATFORMS = [
   },
   {
     id: "aliyun-article", group: "article", label: "阿里云开发者社区", shortLabel: "阿里云", editorUrl: "https://developer.aliyun.com/article/new",
-    account: { url: "https://developer.aliyun.com/developer/api/my/user/getUser", loggedOut: { path: "code", values: ["40001"] } },
+    account: { url: "https://developer.aliyun.com/developer/api/my/user/getUser", name: "data.nickname", avatar: "data.avatar", loggedOut: { path: "code", values: ["40001"] } },
     titleLimit: 64, accountKey: "aliyun", hosts: ["developer.aliyun.com", "account.aliyun.com", "signin.aliyun.com", "passport.aliyun.com"], permission: "optional", stage: "beta",
     brand: { glyph: "阿", color: "#ff6a00" }
   },
@@ -48,7 +48,7 @@ export const ARTICLE_TECH_PLATFORMS = [
   },
   {
     id: "jianshu-article", group: "article", label: "简书", shortLabel: "简书", editorUrl: "https://www.jianshu.com/writer",
-    loginCheckUrl: "https://www.jianshu.com/writer",
+    account: { url: "https://www.jianshu.com/author/current_user", name: "nickname", avatar: "avatar" },
     titleLimit: 100, accountKey: "jianshu", hosts: ["www.jianshu.com"], permission: "optional", stage: "beta",
     brand: { glyph: "简", color: "#ea6f5a" }
   },
