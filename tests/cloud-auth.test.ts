@@ -98,4 +98,19 @@ describe("same WeSight authentication system", () => {
     expect(local.get(STORAGE_KEYS.auth)).toMatchObject({ user: null })
     expect(local.get(STORAGE_KEYS.publishPreferences)).toEqual({ selected: ["x-article", "juejin"], keepImages: true })
   })
+
+  test("surfaces an error instead of silently dropping an expired login callback", async () => {
+    vi.useFakeTimers()
+    try {
+      const { startWeSightLogin, completeWeSightLogin, loginPending } = await import("~lib/cloud-auth")
+      await startWeSightLogin()
+      vi.advanceTimersByTime(31 * 60 * 1000)
+      const callback = "chrome-extension://test/tabs/auth-callback.html?code=expired-code"
+      expect(await completeWeSightLogin(42, callback)).toBe(false)
+      expect(local.get(STORAGE_KEYS.auth)).toMatchObject({ loginPending: false, error: expect.stringContaining("超时") })
+      expect(await loginPending()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -210,12 +210,15 @@ function baseName(value: string): string {
   return (decoded.split(/[\\/]/).pop() ?? decoded).trim().toLowerCase()
 }
 
+const HORIZONTAL_RULE = /^(?:[-*_][ \t]*){3,}$/
+
 function firstParagraph(markdown: string): string {
   for (const block of markdown.split(/\n{2,}/)) {
-    const text = block.trim()
+    const lines = block.split("\n").map(line => line.trim()).filter(line => line && !HORIZONTAL_RULE.test(line))
+    const text = lines.join("\n")
     if (!text || /^(?:#|!\[|```|>|[-*+]\s|\d+\.\s|\||<)/.test(text)) continue
     const plain = text.replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "").trim()
-    if (plain) return Array.from(plain.replace(/\s+/g, " ")).slice(0, 120).join("")
+    if (plain && /[\p{L}\p{N}]/u.test(plain)) return Array.from(plain.replace(/\s+/g, " ")).slice(0, 120).join("")
   }
   return ""
 }

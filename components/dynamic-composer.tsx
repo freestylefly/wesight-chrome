@@ -1,3 +1,5 @@
+import { isPermissionFailure, requestPlatformPermissions } from "~lib/optional-platforms"
+import { platformDefinition } from "~platforms/catalog"
 import {
   AlertCircle, ArrowLeft, ArrowRight, Check, CheckCircle2,
   ExternalLink, Eye, FileVideo2, Hash, ImagePlus, Info, LoaderCircle, Play,
@@ -14,6 +16,8 @@ import {
   saveCurrentDynamicDraft,
   getDynamicValidationErrors,
   DYNAMIC_PLATFORM_IDS,
+  LISTED_DYNAMIC_PLATFORM_IDS,
+  withListedTargets,
   type DynamicDraft,
   type DynamicMedia,
   type DynamicPlatformId
@@ -43,12 +47,15 @@ export interface DynamicComposerProps {
   onTaskStarted?: (task: TaskSummary) => void
 }
 
-const BRAND: Record<DynamicPlatformId, { name: string; glyph: string; color: string; caption: string }> = {
-  xiaohongshu: { name: "小红书", glyph: "小红书", color: "#ed3658", caption: "把灵感写成一篇笔记" },
-  "weibo-post": { name: "微博", glyph: "微", color: "#e94b42", caption: "分享此刻的新鲜事" },
-  "jike-post": { name: "即刻", glyph: "J", color: "#e6be1f", caption: "和同好聊聊你的发现" },
-  "x-post": { name: "X", glyph: "X", color: "#101419", caption: "标题会合并到正文，话题默认不同步到 X，按 X 规则计数" }
-}
+const BRAND = Object.fromEntries(DYNAMIC_PLATFORM_IDS.map(id => {
+  const definition = platformDefinition(id)
+  return [id, {
+    name: definition.shortLabel.replace(/动态$/, ""),
+    glyph: definition.brand?.glyph ?? definition.shortLabel.slice(0, 1),
+    color: definition.brand?.color ?? "#475467",
+    caption: definition.brand?.caption ?? `同步到${definition.label}`
+  }]
+})) as Record<DynamicPlatformId, { name: string; glyph: string; color: string; caption: string }>
 const STATUS: Record<PlatformTaskState["status"], string> = {
   queued: "等待中", opening: "打开中", login_required: "需要登录", filling: "同步中", ready: "待发布", failed: "失败", cancelled: "已取消"
 }
@@ -100,7 +107,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
     const current = await getCurrentDynamicDraft()
     if (!mounted.current || generation !== draftGeneration.current) return
     dirty.current = false
-    const next = current ?? createDynamicDraft()
+    const next = withListedTargets(current ?? createDynamicDraft())
     setDraft(next)
     setShowTitle(Boolean(next.title))
     setSaveState(current ? "saved" : "idle")
@@ -320,7 +327,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
     update({ selected: wanted })
   }
   const selectLoggedIn = () => {
-    const selected = DYNAMIC_PLATFORM_IDS.filter(id => accounts?.[id]?.state === "logged_in")
+    const selected = LISTED_DYNAMIC_PLATFORM_IDS.filter(id => accounts?.[id]?.state === "logged_in")
     if (!selected.length) return
     if (limit !== null && selected.length > limit) { onUpgrade(selected); return }
     update({ selected })
@@ -332,6 +339,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
     if (!auth?.user || !access || access.maxTargets === 0) { onLogin(); return }
     if (limit !== null && draft.selected.length > limit) { onUpgrade(draft.selected); return }
     if (errors.length) { onNotice({ tone: "error", text: errors[0]! }); return }
+    if (!(await requestPlatformPermissions(draft.selected).catch(() => false))) { onNotice({ tone: "error", text: "需要允许访问所选平台的网站后才能同步" }); return }
     setSyncing(true)
     onNotice(null)
     try {
@@ -390,7 +398,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
           <div className="dc-editor-header-actions"><span className="dc-editor-hint">{draft.mode === "unified" ? "所有平台共用这份内容" : "各平台文案独立保存"}</span><button className={`dc-preview-toggle ${previewOpen ? "is-active" : ""}`} aria-expanded={previewOpen} onClick={() => setPreviewOpen(value => !value)}><Eye />{previewOpen ? "收起预览" : "效果预览"}</button></div>
         </div>
         {draft.mode === "per-platform" ? <div className="dc-platform-tabs" role="tablist" aria-label="切换平台文案">
-          {DYNAMIC_PLATFORM_IDS.map(id => <button key={id} className={platform === id ? "is-active" : ""} role="tab" aria-selected={platform === id} onClick={() => setPlatform(id)}><PlatformMark id={id} small />{BRAND[id].name}</button>)}
+          {LISTED_DYNAMIC_PLATFORM_IDS.map(id => <button key={id} className={platform === id ? "is-active" : ""} role="tab" aria-selected={platform === id} onClick={() => setPlatform(id)}><PlatformMark id={id} small />{BRAND[id].name}</button>)}
         </div> : null}
         <div className="dc-writing">
           {showTitle || content.title || platform === "xiaohongshu" ? <label className="dc-title"><input aria-label="动态标题" value={content.title} onChange={event => updateContent({ title: event.target.value })} placeholder={titleRequired ? "给这条笔记加一个标题" : "加一个标题（选填）"} /><small>{Array.from(content.title).length}{platform === "xiaohongshu" ? " / 20" : ""}</small></label> : <button className="dc-add-title" onClick={() => setShowTitle(true)}>＋ 添加标题</button>}
@@ -432,7 +440,7 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
 
       {previewOpen ? <aside className="dc-preview" aria-label="动态效果预览">
         <div className="dc-preview-heading"><strong>效果预览</strong><span>以平台实际效果为准</span></div>
-        <div className="dc-preview-platforms" role="tablist" aria-label="预览平台">{DYNAMIC_PLATFORM_IDS.map(id => <button key={id} role="tab" aria-selected={platform === id} className={platform === id ? "is-active" : ""} onClick={() => setPlatform(id)}><PlatformMark id={id} small />{BRAND[id].name}</button>)}</div>
+        <div className="dc-preview-platforms" role="tablist" aria-label="预览平台">{LISTED_DYNAMIC_PLATFORM_IDS.map(id => <button key={id} role="tab" aria-selected={platform === id} className={platform === id ? "is-active" : ""} onClick={() => setPlatform(id)}><PlatformMark id={id} small />{BRAND[id].name}</button>)}</div>
         <div className={`dc-preview-card is-${platform}`}>
           {previewItem ? <div className={`dc-preview-visual ${hasVideo ? "is-video" : ""}`} onClick={() => setPreviewMedia(previewItem)} role="button" tabIndex={0} onKeyDown={event => { if (event.key === "Enter") setPreviewMedia(previewItem) }} aria-label="预览动态素材">{hasVideo ? <><video src={assetUrls.get(previewItem.id)} muted preload="metadata" /><span className="dc-preview-play"><Play /></span><small>{durationText(previewItem.duration) || "视频"}</small></> : <><img src={assetUrls.get(previewItem.id)} alt="动态封面预览" />{media.length > 1 ? <span className="dc-preview-image-count">1 / {media.length}</span> : null}</>}</div> : <div className="dc-preview-placeholder"><span><ImagePlus /></span><small>你的内容，即将在这里呈现</small></div>}
           <div className="dc-preview-body"><div className="dc-preview-author">{currentAccount?.avatar ? <img src={currentAccount.avatar} alt="" referrerPolicy="no-referrer" /> : <span className="dc-preview-avatar">{(currentAccount?.name || auth?.user?.nickname || "我").slice(0, 1)}</span>}<strong>{currentAccount?.name || auth?.user?.nickname || "你的账号"}</strong><span>刚刚</span></div>{content.title ? <h3>{content.title}</h3> : null}<p className={!content.body ? "is-placeholder" : ""}>{content.body || "在左侧写下你的想法，预览会实时更新。"}</p>{content.tags.length ? <div className="dc-preview-tags">{content.tags.map(tag => <span key={tag}>#{tag}</span>)}</div> : null}</div>
@@ -443,15 +451,15 @@ export default function DynamicComposer({ accounts, access, auth, task, checking
 
     <section className="dc-platform-section" aria-label="选择动态发布平台">
       <div className="dc-platform-heading"><div><h2>发布到哪里<span>已选 {selected.length} 个</span></h2><p>使用浏览器中已登录的账号，轻松同步。</p></div><div className="dc-platform-tools"><button onClick={() => void startNewContent()} disabled={importing || syncing} title="清空当前内容，开始写一条新动态"><RotateCcw />新内容</button><button onClick={onRefreshAccounts} disabled={checkingAccounts}><RefreshCw className={checkingAccounts ? "spin" : ""} />{checkingAccounts ? "检测中" : "检测登录"}</button><button onClick={selectLoggedIn}>全选已登录</button></div></div>
-      <div className="dc-platform-grid">{DYNAMIC_PLATFORM_IDS.map(id => {
+      <div className="dc-platform-grid">{LISTED_DYNAMIC_PLATFORM_IDS.map(id => {
         const account = accounts?.[id] ?? { state: "unknown" }
         const active = selected.includes(id)
         const state = matchingTask?.targets?.includes(id) ? matchingTask.platforms[id] : null
         const openingLogin = openingPlatformLogins.includes(id)
         const hasCircle = id === "jike-post" && active
-        const loginButton = <button disabled={openingLogin} onClick={() => onPlatformLogin(id)}>{openingLogin ? "正在打开…" : "去登录"}{openingLogin ? <LoaderCircle className="spin" /> : <ExternalLink />}</button>
-        return <div key={id} className={`dc-platform ${active ? "is-selected" : ""}`}><div className={`dc-platform-row ${hasCircle ? "has-circle" : ""}`}><label className="dc-platform-account"><input type="checkbox" checked={active} onChange={() => togglePlatform(id)} /><span className="dc-check">{active ? <Check /> : null}</span><PlatformMark id={id} /><span className="dc-platform-name"><strong>{BRAND[id].name}</strong><small>{account.state === "logged_in" ? account.name ? `@${account.name}` : "已登录账号" : account.state === "login_required" ? "未登录" : "暂未确认登录状态"}</small></span></label>{hasCircle ? <label className="dc-circle"><span>发布圈子</span><input aria-label="即刻发布圈子" value={draft.jikeCircle} placeholder="选填圈子名称" onChange={event => update({ jikeCircle: event.target.value })} /></label> : null}<div className="dc-platform-status">{state ? <span className={`is-${state.status}`}>{state.status === "ready" ? <CheckCircle2 /> : ["failed", "login_required"].includes(state.status) ? <AlertCircle /> : <LoaderCircle className="spin" />}{STATUS[state.status]}</span> : account.state === "logged_in" ? <span className="is-online"><i />已登录</span> : loginButton}</div></div>
-          {state ? <div className="dc-task-detail">{state.message ? <p className={`is-${state.status}`}>{state.message}</p> : null}{state.warnings.length ? <p>{state.warnings.join("；")}</p> : null}<div>{state.status === "login_required" ? loginButton : ["ready", "filling", "failed"].includes(state.status) ? <button onClick={() => onPlatformAction(id, "open")}>打开编辑页<ExternalLink /></button> : null}{state.status === "failed" && account.state !== "logged_in" ? loginButton : null}{["failed", "login_required"].includes(state.status) ? <button onClick={() => onPlatformAction(id, "retry")}>重试</button> : null}</div></div> : null}
+        const loginButton = <button disabled={openingLogin} onClick={() => onPlatformLogin(id)}>{openingLogin ? "正在打开…" : account.state === "permission_missing" ? "授权并登录" : "去登录"}{openingLogin ? <LoaderCircle className="spin" /> : <ExternalLink />}</button>
+        return <div key={id} className={`dc-platform ${active ? "is-selected" : ""}`}><div className={`dc-platform-row ${hasCircle ? "has-circle" : ""}`}><label className="dc-platform-account"><input type="checkbox" checked={active} onChange={() => togglePlatform(id)} /><span className="dc-check">{active ? <Check /> : null}</span><PlatformMark id={id} /><span className="dc-platform-name"><strong>{BRAND[id].name}</strong><small>{account.state === "logged_in" ? account.name ? `@${account.name}` : "已登录账号" : account.state === "login_required" ? "未登录" : account.state === "permission_missing" ? "尚未授权访问该网站" : "暂未确认登录状态"}</small></span></label>{hasCircle ? <label className="dc-circle"><span>发布圈子</span><input aria-label="即刻发布圈子" value={draft.jikeCircle} placeholder="选填圈子名称" onChange={event => update({ jikeCircle: event.target.value })} /></label> : null}<div className="dc-platform-status">{state ? <span className={`is-${state.status}`}>{state.status === "ready" ? <CheckCircle2 /> : ["failed", "login_required"].includes(state.status) ? <AlertCircle /> : <LoaderCircle className="spin" />}{STATUS[state.status]}</span> : account.state === "logged_in" ? <span className="is-online"><i />已登录</span> : loginButton}</div></div>
+          {state ? <div className="dc-task-detail">{state.message ? <p className={`is-${state.status}`}>{state.message}</p> : null}{state.warnings.length ? <p>{state.warnings.join("；")}</p> : null}<div>{state.status === "login_required" ? loginButton : ["ready", "filling", "failed"].includes(state.status) ? <button onClick={() => onPlatformAction(id, "open")}>打开编辑页<ExternalLink /></button> : null}{state.status === "failed" && account.state !== "logged_in" ? loginButton : null}{["failed", "login_required"].includes(state.status) ? <button onClick={() => onPlatformAction(id, "retry")}>{isPermissionFailure(state.message) ? "授权并重试" : "重试"}</button> : null}</div></div> : null}
         </div>
       })}</div>
       {selected.includes("x-post") ? <div className="dc-x-hint"><Info /><span>X 动态支持最多 4 张图片，单张不超过 5 MB；普通动态最多 280 字符（中文通常计 2）；话题默认不同步到 X，需要的话可直接在正文里写 #话题。{xSkipped ? `已自动跳过 X 不支持格式的 ${xSkipped} 张图片，其他平台仍保留。` : "支持 PNG、JPEG、WebP 图片。"}</span></div> : null}

@@ -276,6 +276,22 @@ describe("platform adapter fixtures", () => {
     expect(timeoutSpy).not.toHaveBeenCalled()
   })
 
+  test("replaces unresolved relative img tags with placeholders in Bilibili drafts", async () => {
+    document.cookie = "bili_jct=csrf-fixture"
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ code: 0, data: { aid: 67890 } })
+    } as Response)
+    const fixture = task("带未解析本地图的文章")
+    fixture.article.html = '<p>段落</p><img src="素材/missing.png" alt="缺图">'
+    const result = await bilibiliAdapter.prepareDraft({ task: fixture, getAssetData: async () => "" })
+    const form = fetchMock.mock.calls[0]?.[1]?.body as FormData
+    expect(String(form.get("content"))).not.toContain("<img")
+    expect(String(form.get("content"))).toContain("［图片：缺图，请手动插入］")
+    expect(result.warnings.some(item => item.includes("未解析的本地图片"))).toBe(true)
+  })
+
   test("detects a login form", async () => {
     document.body.innerHTML = '<form action="/login"><input type="password"></form>'
     await expect(zhihuAdapter.detectAccount()).resolves.toMatchObject({ loggedIn: false })

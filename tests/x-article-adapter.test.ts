@@ -223,4 +223,11 @@ describe("X article API adapter", () => {
     await expect(xArticleAdapter.prepareDraft(context(0))).rejects.toThrow("登录状态已失效")
     expect(calls).toHaveLength(0)
   })
+  test("skips unresolved relative local img tags instead of aborting the draft", async () => {
+    const ctx = context(0)
+    ctx.task.article.html = '<p>正文</p><img src="素材/missing.png" alt="missing">'
+    const result = await xArticleAdapter.prepareDraft(ctx)
+    expect(result.draftUrl).toBe("https://x.com/compose/articles/edit/1234567890123456789")
+    expect(result.warnings.some(item => item.includes("未导入数据的本地图片"))).toBe(true)
+  })
 })

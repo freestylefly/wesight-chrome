@@ -22,7 +22,8 @@ export const SESSION_KEYS = {
   composeBridge: "wesight_compose_bridge_v1",
   dynamicComposeBridge: "wesight_dynamic_compose_bridge_v1",
   cloudSession: "wesight_cloud_session_v1",
-  loginTransaction: "wesight_login_transaction_v1"
+  loginTransaction: "wesight_login_transaction_v1",
+  grantRetries: "wesight_grant_retries_v1"
 } as const
 
 export interface PairingRecord {
@@ -66,7 +67,7 @@ export interface ComposeBridgeRecord extends BridgeTaskAccess {
   draftId: string
 }
 
-export type AccountState = "unknown" | "logged_in" | "login_required"
+export type AccountState = "unknown" | "logged_in" | "login_required" | "permission_missing"
 
 export interface AccountRecord {
   state: AccountState

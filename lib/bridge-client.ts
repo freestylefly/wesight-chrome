@@ -4,7 +4,7 @@ import { getLocal, parseMembershipSummary, setLocal, STORAGE_KEYS, type AccessRe
 import {
   getPublishTaskValidationError,
   BRIDGE_CAPABILITIES,
-  PLATFORM_IDS,
+  LISTED_PLATFORM_IDS,
   type PlatformTaskEventV1,
   type PublishAssetV1,
   type PublishTaskV1
@@ -13,7 +13,7 @@ import {
 function extensionHeaders(pairing: PairingRecord): Record<string, string> {
   return {
     "X-WeSight-Client": pairing.clientId,
-    "X-WeSight-Platforms": PLATFORM_IDS.join(","),
+    "X-WeSight-Platforms": LISTED_PLATFORM_IDS.join(","),
     "X-WeSight-Version": chrome.runtime.getManifest().version,
     "X-WeSight-Capabilities": BRIDGE_CAPABILITIES.join(",")
   }

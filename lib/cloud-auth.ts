@@ -5,7 +5,7 @@ import {
 import { isWeSightUser, type WeSightAuthState, type WeSightUser } from "~types/auth"
 
 export const CLOUD_API = "https://api.wesight.ai"
-const LOGIN_TTL_MS = 10 * 60 * 1000
+const LOGIN_TTL_MS = 30 * 60 * 1000
 const IDENTITY_CACHE_MS = 60_000
 const LOGIN_CALLBACK_RULE_ID = 10001
 const LOGIN_CALLBACK_PAGE = "tabs/auth-callback.html"
@@ -85,6 +85,8 @@ export async function loginPending(): Promise<boolean> {
   if (transaction.expiresAt <= Date.now()) {
     await removeSession(SESSION_KEYS.loginTransaction)
     await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [LOGIN_CALLBACK_RULE_ID] })
+    const old = await getLocal<WeSightAuthState>(STORAGE_KEYS.auth)
+    await publishAuthState({ user: old?.user ?? null, source: old?.source ?? null, loginPending: false, error: "WeSight 登录已超时，请重新点击登录" })
     return false
   }
   return true
@@ -197,7 +199,15 @@ export async function completeWeSightLogin(tabId: number, rawUrl: string): Promi
   if (!(url.origin === CLOUD_API && url.pathname === "/oauth/desktop/complete")
     && !(url.protocol === ownCallback.protocol && url.origin === ownCallback.origin && url.hostname === ownCallback.hostname && url.pathname === ownCallback.pathname)) return false
   const transaction = await getSession<LoginTransaction>(SESSION_KEYS.loginTransaction)
-  if (!transaction || transaction.tabId !== tabId || transaction.expiresAt <= Date.now()) return false
+  if (!transaction || transaction.tabId !== tabId) return false
+  if (transaction.expiresAt <= Date.now()) {
+    await removeSession(SESSION_KEYS.loginTransaction)
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [LOGIN_CALLBACK_RULE_ID] })
+    const old = await getLocal<WeSightAuthState>(STORAGE_KEYS.auth)
+    await publishAuthState({ user: old?.user ?? null, source: old?.source ?? null, loginPending: false, error: "WeSight 登录已超时，请重新点击登录" })
+    await chrome.tabs.update(tabId, { url: chrome.runtime.getURL("tabs/publish.html"), active: true }).catch(() => undefined)
+    return false
+  }
   const code = url.searchParams.get("code")
   if (!code) return false
   if (callbackPromise) return callbackPromise

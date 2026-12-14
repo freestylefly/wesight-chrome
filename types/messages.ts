@@ -16,6 +16,7 @@ export type ExtensionRequest =
   | { type: "OPEN_PLATFORM_TAB"; taskId: string; platformId: PlatformId }
   | { type: "OPEN_PUBLISH_CENTER" }
   | { type: "RETRY_PLATFORM"; taskId: string; platformId: PlatformId }
+  | { type: "EXPECT_GRANT_RETRY"; taskId: string; platformId: PlatformId }
   | { type: "OPEN_TASK_TABS"; taskId: string }
   | { type: "PLATFORM_PAGE_READY"; platformId: PlatformId; url: string }
   | { type: "PLATFORM_RESULT"; taskId: string; platformId: PlatformId; warnings: string[]; draftUrl?: string; editorPending?: boolean }
@@ -28,6 +29,11 @@ export type ExtensionRequest =
   | { type: "GET_ASSET_CHUNK"; taskId: string; assetId: string; offset: number }
   | { type: "FILL_PLATFORM_EDITOR"; platformId: PlatformId; title: string; html: string; markdown: string }
   | { type: "UPLOAD_PLATFORM_ASSET"; taskId: string; platformId: PlatformId; asset: PublishAssetV1 }
+  | { type: "DIAGNOSTIC_EVENTS"; events: unknown[] }
+  | { type: "GET_DIAGNOSTICS" }
+  | { type: "RUN_SELF_CHECK" }
+  | { type: "CLEAR_DIAGNOSTICS" }
+  | { type: "OPEN_DIAGNOSTICS" }
 
 export type ContentRequest =
   | { type: "PREPARE_DRAFT"; task: PublishTaskV1; platformId?: PlatformId }

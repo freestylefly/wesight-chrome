@@ -43,8 +43,19 @@ async function createDraft(context: PrepareDraftContext): Promise<PrepareDraftRe
     }
   }
   const limited = truncateTitle(context.task.article.title, config.titleLimit)
-  const html = sanitizePlatformHtml(replaceAssetTokens(context.task.article.html, urls))
-  const documentBody = new DOMParser().parseFromString(html, "text/html")
+  const rawHtml = sanitizePlatformHtml(replaceAssetTokens(context.task.article.html, urls))
+  const documentBody = new DOMParser().parseFromString(rawHtml, "text/html")
+  let strippedImages = 0
+  for (const img of Array.from(documentBody.querySelectorAll("img"))) {
+    const src = (img.getAttribute("src") ?? "").trim()
+    if (/^https?:\/\//i.test(src)) continue
+    strippedImages++
+    const note = documentBody.createElement("p")
+    const label = (img.getAttribute("alt") ?? "").trim() || src || "未导入图片"
+    note.textContent = `［图片：${label}，请手动插入］`
+    img.replaceWith(note)
+  }
+  const html = documentBody.body.innerHTML
   const coverUrl = context.task.article.coverAssetId
     ? urls.get(context.task.article.coverAssetId) ?? ""
     : ""
@@ -79,6 +90,7 @@ async function createDraft(context: PrepareDraftContext): Promise<PrepareDraftRe
   }
   const draftUrl = `https://member.bilibili.com/york/read-editor?aid=${encodeURIComponent(String(result.data.aid))}`
   const warnings = ["分区、分类、封面和原创声明请在 B站专栏页确认"]
+  if (strippedImages) warnings.unshift(`已将 ${strippedImages} 张未解析的本地图片替换为占位提示，请在 B站专栏页手动插入`)
   if (limited.truncated) warnings.unshift(`标题超过B站上限，已按 ${config.titleLimit} 个字符填充`)
   return { draftUrl, warnings }
 }
