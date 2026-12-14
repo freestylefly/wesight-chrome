@@ -1,9 +1,9 @@
 {
-  "version": "1.1.1",
+  "version": "1.2.0",
   "manifestVersion": 3,
-  "fileCount": 18,
-  "zipBytes": 640291,
-  "sha256": "6bd1b081e2b7605ec6f7de971c6952799c6c630055733daa120cbd13381eaf99",
+  "fileCount": 21,
+  "zipBytes": 834266,
+  "sha256": "c418d0b129c77279585f7b60e3fb43117b4eac6247a0d7b1904bc4c472d3f66d",
   "requiredPermissions": [
     "storage",
     "alarms",
@@ -19,12 +19,12 @@
   "rootManifest": true,
   "automatedChecks": {
     "typescript": "passed",
-    "testFiles": 43,
-    "tests": 376,
+    "testFiles": 62,
+    "tests": 634,
     "chromeBuild": "passed",
-    "edgeBuild": "passed before final privacy link addition"
+    "edgeBuild": "passed"
   },
-  "submissionStatus": "Published on Chrome Web Store; public listing and Add to Chrome verified on 2026-10-27.",
+  "submissionStatus": "Submitted 1.2.0 to Chrome Web Store on 2026-12-14; Status: Pending review.",
   "submissionRecord": "submission.json",
   "publicListingUrl": "https://chromewebstore.google.com/detail/wesight-%E5%8F%91%E5%B8%83%E5%8A%A9%E6%89%8B/ocgepghgjgllnkhedapekeibaeklgoik"
 }
