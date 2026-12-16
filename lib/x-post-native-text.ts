@@ -1,4 +1,6 @@
 import { visibleWaitBudget } from "~lib/x-page-wait"
+import { xComposerAttachedCount, xComposerDialog, xComposerEditor, xComposerText } from "~lib/x-post-composer"
+import { xAccountHandle } from "~platforms/dom"
 import type { PrepareDraftResult } from "~platforms/types"
 
 export function xPostNativeTextUrl(text: string, taskId: string): string {
@@ -22,17 +24,16 @@ export async function prepareXPostNativeText(input: {
   const waiting = visibleWaitBudget(20_000, input.onHidden)
   let emptyEditor = false
   while (waiting()) {
-    const account = Array.from(document.querySelectorAll('[data-testid="SideNav_AccountSwitcher_Button"] span'))
-      .map(node => node.textContent?.trim()).find(value => /^@[\w]+$/.test(value ?? ""))?.slice(1).toLowerCase()
+    const account = xAccountHandle()?.toLowerCase()
     if (account !== input.account.toLowerCase()) throw new Error("X 当前账号已改变，请切回原账号后重试")
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')
-    const editor = dialog?.querySelector<HTMLElement>('[data-testid="tweetTextarea_0"] [contenteditable="true"], [data-testid="tweetTextarea_0"][contenteditable="true"], [data-testid="tweetTextarea_0"] textarea')
+    const dialog = xComposerDialog()
+    const editor = dialog && xComposerEditor(dialog)
     if (dialog && editor) {
-      const current = editor instanceof HTMLTextAreaElement ? editor.value : editor.innerText ?? editor.textContent ?? ""
+      const current = xComposerText(dialog)
       if (input.requested && editor.dataset.wesightXPostTask === input.taskId) {
         return { draftUrl: url.href, warnings: ["已保留你在 X 编辑器中的内容，请手动确认发布"] }
       }
-      if (dialog.querySelector('[data-testid="attachments"] img, [data-testid="tweetPhoto"], [data-testid="pollOption_0"]')) throw new Error(occupied)
+      if (xComposerAttachedCount(dialog) || dialog.querySelector('[data-testid="tweetPhoto"], [data-testid="pollOption_0"]')) throw new Error(occupied)
       if (input.requested && normalize(current) === normalize(input.text)) {
         editor.dataset.wesightXPostTask = input.taskId
         const readyUrl = new URL("https://x.com/compose/post")

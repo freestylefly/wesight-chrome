@@ -119,6 +119,13 @@ export function readAccountPage(platformId: PlatformId): AccountRecord {
     const profile = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')
     const link = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]')
     if ((!profile || !visible(profile)) && (!link || !visible(link))) {
+      // X's newer web client has no data-testid markers: read the avatar of its account menu button.
+      // An open Post window marks the page behind it aria-hidden, so only require the button to be laid out.
+      const handle = Array.from(document.querySelectorAll("button[aria-haspopup] img[alt]"))
+        .filter(image => !image.closest('article, [role="dialog"]') && image.closest("button")!.getClientRects().length > 0)
+        .map(image => /^@(\w+)$/.exec(image.getAttribute("alt")?.trim() ?? "")?.[1]).find(Boolean)
+      if (handle) return { state: "logged_in", name: handle }
+      if (document.querySelector('script[src*="/entry-client-logged-out"], link[href*="/entry-client-logged-out"]')) return { state: "login_required" }
       const login = document.querySelector('[data-testid="loginButton"]')
       return login && visible(login) ? { state: "login_required" } : unknown
     }

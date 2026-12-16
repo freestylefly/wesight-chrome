@@ -8,7 +8,7 @@
 - `api.wesight.ai`：使用统一登录页面和登录码交换、刷新、用户信息、会员查询接口；文章内容不会发送至这些接口。
 - `x.com`、`twitter.com`：只读识别当前账号；通过 X 自身网页接口创建文章草稿和保存封面，最终发布由用户确认。
 - `upload.x.com`：复用 X 登录态分片上传正文与封面图片。
-- `abs.twimg.com/responsive-web/client-web/*` 及 legacy 路径：读取 X 公开脚本中的当前接口标识；请求不携带登录信息，只解析文本，不执行下载代码。
+- `abs.twimg.com/responsive-web/client-web/*` 及 legacy 路径、新版网页的 `abs.twimg.com/x-web/x-web/*`：读取 X 公开脚本中的当前接口标识；请求不携带登录信息，只解析文本，不执行下载代码。
 - `127.0.0.1`：连接 Obsidian 启动的本机临时服务。
 - 知乎、CSDN、掘金、B站、今日头条、微博、小红书和即刻精确域名：识别登录状态、上传图片或视频并填充或创建草稿。
 - `g-api.csdn.net`、`api.juejin.cn`：在发布中心读取当前登录账号的昵称和头像。CSDN 使用网站工具栏自身的账号信息接口；知乎、B站、今日头条和微博复用上面已声明的域名。

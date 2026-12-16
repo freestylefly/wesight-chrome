@@ -136,7 +136,7 @@ Identify the current X account and prepare the user's X article or social-post c
 
 ## X 公开接口元数据
 
-适用：`https://abs.twimg.com/responsive-web/client-web/*`、`https://abs.twimg.com/responsive-web/client-web-legacy/*`
+适用：`https://abs.twimg.com/responsive-web/client-web/*`、`https://abs.twimg.com/responsive-web/client-web-legacy/*`（新版网页的脚本在同一主机的 `/x-web/x-web/*`）
 
 ```text
 Fetch publicly available X JavaScript files without login credentials to read the current metadata needed by the X article draft API. The extension only parses operation identifiers, feature names and the public authorization value as text data. Downloaded JavaScript is never evaluated, injected, imported or executed. Request URLs are additionally checked in packaged code against the allowed public script URL patterns. All draft-preparation logic is included in the extension package.
