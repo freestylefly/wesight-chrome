@@ -1,26 +1,10 @@
 import { visibleWaitBudget } from "~lib/x-page-wait"
+import { xComposerAttachedCount as attachedCount, xComposerDialog as composerDialog, xComposerFileInput, xComposerPostDisabled, xComposerText } from "~lib/x-post-composer"
 
 const OCCUPIED = "X 编辑器已有未发布内容，请先保存或关闭当前内容，再重新同步"
 const MARKER = "wesight_x_post_task"
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
-
-function composerDialog(): HTMLElement | null {
-  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'))
-    .find(dialog => dialog.querySelector('[data-testid="tweetTextarea_0"]')) ?? null
-}
-
-function attachedCount(dialog: HTMLElement): number {
-  const attachments = dialog.querySelector('[data-testid="attachments"]')
-  if (!attachments) return 0
-  const previews = attachments.querySelectorAll('[data-testid="tweetPhoto"], [data-testid="mediaPreview"]')
-  return previews.length || attachments.querySelectorAll("img").length
-}
-
-function editorText(dialog: HTMLElement): string {
-  const editor = dialog.querySelector<HTMLElement>('[data-testid="tweetTextarea_0"]')
-  return (editor?.innerText ?? editor?.textContent ?? "").replace(/[\u200b\ufeff\s]/g, "")
-}
 
 /**
  * Hands images to X's own Post uploader, the same way a user picks files:
@@ -41,9 +25,8 @@ export async function attachXPostNativeImages(input: {
   readyUrl.searchParams.set(MARKER, input.taskId)
   // A retry on the same page keeps the images and any edits the user made in X.
   if (dialog.dataset.wesightXPostImages === input.taskId) return { draftUrl: readyUrl.href, uploading: false, reused: true }
-  if (attachedCount(dialog) || (input.requireEmptyText && editorText(dialog))) throw new Error(OCCUPIED)
-  const fileInput = dialog.querySelector<HTMLInputElement>('input[data-testid="fileInput"]')
-    ?? dialog.querySelector<HTMLInputElement>('input[type="file"]')
+  if (attachedCount(dialog) || (input.requireEmptyText && xComposerText(dialog).replace(/[\u200b\ufeff\s]/g, ""))) throw new Error(OCCUPIED)
+  const fileInput = xComposerFileInput(dialog)
   if (!fileInput) throw new Error("未找到 X Post 窗口的图片上传入口，请刷新 X 页面后重试")
   const transfer = new DataTransfer()
   for (const file of input.files) transfer.items.add(file)
@@ -64,7 +47,7 @@ export async function attachXPostNativeImages(input: {
   }
   // X enables Post only after its own media upload finishes.
   const uploading = visibleWaitBudget(60_000, input.onHidden)
-  const posting = () => composerDialog()?.querySelector('[data-testid="tweetButton"]')
-  while (uploading() && posting()?.getAttribute("aria-disabled") === "true") await pause(300)
-  return { draftUrl: readyUrl.href, uploading: posting()?.getAttribute("aria-disabled") === "true", reused: false }
+  const blocked = () => { const current = composerDialog(); return current !== null && xComposerPostDisabled(current) }
+  while (uploading() && blocked()) await pause(300)
+  return { draftUrl: readyUrl.href, uploading: blocked(), reused: false }
 }

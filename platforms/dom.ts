@@ -175,5 +175,16 @@ export function xAccountHandle(root: ParentNode = document): string | undefined 
   const fromAvatar = /^UserAvatar-Container-(\w+)$/.exec(avatar ?? "")?.[1]
   if (fromAvatar) return fromAvatar
   const profile = root.querySelector('a[data-testid="AppTabBar_Profile_Link"]')?.getAttribute("href")
-  return /^\/(\w+)\/?$/.exec(profile ?? "")?.[1]
+  const fromProfile = /^\/(\w+)\/?$/.exec(profile ?? "")?.[1]
+  if (fromProfile) return fromProfile
+  // X's newer web client has no data-testid markers. Its account menu is the only
+  // popup button holding an avatar, whose alt text is the handle.
+  return Array.from(root.querySelectorAll("button[aria-haspopup] img[alt]"))
+    .filter(image => !image.closest('article, [role="dialog"]'))
+    .map(image => /^@(\w+)$/.exec(image.getAttribute("alt")?.trim() ?? "")?.[1]).find(Boolean)
+}
+
+/** X's newer web client loads a separate entry script for visitors who are not signed in. */
+export function xSignedOut(root: ParentNode = document): boolean {
+  return Boolean(root.querySelector('[data-testid="loginButton"], script[src*="/entry-client-logged-out"], link[href*="/entry-client-logged-out"]'))
 }

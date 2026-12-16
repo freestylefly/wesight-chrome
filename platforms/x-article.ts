@@ -5,7 +5,7 @@ import { discoverXApi, XApiError, XArticleApi, type XUploadedMedia } from "~lib/
 import { xArticleContent } from "~lib/x-article-content"
 import { supportedXImages, XUnsupportedImageError } from "~lib/x-image-policy"
 import { PLATFORM_CONFIG } from "~platforms/config"
-import { loginPageDetected, xAccountHandle } from "~platforms/dom"
+import { loginPageDetected, xAccountHandle, xSignedOut } from "~platforms/dom"
 import type { PlatformAdapter, PrepareDraftContext, PrepareDraftResult } from "~platforms/types"
 import type { PublishAssetV1 } from "~types/protocol"
 
@@ -26,7 +26,7 @@ const runs = new Map<string, Promise<PrepareDraftResult>>()
 async function detectAccount() {
   const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
-    if (loginPageDetected() || document.querySelector('[data-testid="loginButton"]')) return { loggedIn: false, message: "请先登录 X" }
+    if (loginPageDetected() || xSignedOut()) return { loggedIn: false, message: "请先登录 X" }
     const name = xAccountHandle()
     if (name) return { loggedIn: true, name }
     await new Promise(resolve => setTimeout(resolve, 200))

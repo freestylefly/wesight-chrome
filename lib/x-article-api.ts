@@ -3,7 +3,16 @@ import { xImageMimeType } from "~lib/x-image-policy"
 
 const OPERATIONS = ["ArticleEntityDraftCreate", "ArticleEntityUpdateCoverMedia"] as const
 type Operation = typeof OPERATIONS[number]
-interface OperationInfo { id: string; features: string[] }
+interface OperationInfo {
+  id: string
+  features: string[]
+  /** Set for X's newer web client, whose persisted operations have their own names and take no feature flags. */
+  name?: string
+}
+const WEB_OPERATION_NAMES: Record<string, Operation> = {
+  articleComposerCreateDraftMutation: "ArticleEntityDraftCreate",
+  articleComposerUpdateCoverMutation: "ArticleEntityUpdateCoverMedia"
+}
 export interface XApiConfig { bearer: string; operations: Record<Operation, OperationInfo> }
 export interface XUploadedMedia { id: string; expiresAt: number }
 
@@ -15,7 +24,7 @@ export function xPublicScriptUrl(value: string): boolean {
   try {
     const url = new URL(value)
     return url.protocol === "https:" && url.hostname === "abs.twimg.com" && !url.username && !url.password
-      && /^\/responsive-web\/client-web(?:-legacy)?\/[\w.~-]+\.js$/.test(url.pathname) && !url.search
+      && /^\/(?:responsive-web\/client-web(?:-legacy)?|x-web\/x-web(?:\/assets)?)\/[\w.~-]+\.js$/.test(url.pathname) && !url.search
   } catch { return false }
 }
 
@@ -23,12 +32,16 @@ export function parseXApiConfig(scripts: string[]): XApiConfig {
   let bearer = ""
   const operations: Partial<Record<Operation, OperationInfo>> = {}
   for (const script of scripts) {
-    bearer ||= /["'](Bearer AAAAA[A-Za-z0-9%=_+/-]+)["']/.exec(script)?.[1] ?? ""
+    bearer ||= /["'`](Bearer AAAAA[A-Za-z0-9%=_+/-]+)["'`]/.exec(script)?.[1] ?? ""
     // Inspect the public operation descriptors as data; never execute remote JS.
     for (const match of script.matchAll(/queryId\s*:\s*["']([\w-]+)["']\s*,\s*operationName\s*:\s*["'](ArticleEntityDraftCreate|ArticleEntityUpdateCoverMedia)["']/g)) {
       const tail = script.slice(match.index! + match[0].length, match.index! + match[0].length + 6000).split(/queryId\s*:/)[0]!
       const list = /featureSwitches\s*:\s*\[([^\]]*)\]/.exec(tail)?.[1] ?? ""
       operations[match[2] as Operation] = { id: match[1]!, features: Array.from(list.matchAll(/["']([\w]+)["']/g), item => item[1]!) }
+    }
+    for (const match of script.matchAll(/\bid\s*:\s*["'`]([\w-]+)["'`]\s*,\s*metadata\s*:\s*\{[^{}]*\}\s*,\s*name\s*:\s*["'`](\w+)["'`]/g)) {
+      const operation = Object.hasOwn(WEB_OPERATION_NAMES, match[2]!) ? WEB_OPERATION_NAMES[match[2]!] : undefined
+      if (operation) operations[operation] = { id: match[1]!, features: [], name: match[2]! }
     }
   }
   if (!bearer || OPERATIONS.some(name => !operations[name])) {
@@ -49,13 +62,59 @@ export function xArticleBundleFromRuntime(runtime: string, mainUrl: string): str
   return xPublicScriptUrl(url) ? url : null
 }
 
+// Content scripts obey the page's CORS policy. The background only fetches
+// allowlisted public X bundles, with no cookies, then returns inert text.
+async function readPublicScript(url: string): Promise<string> {
+  const result = await chrome.runtime.sendMessage({ type: "GET_X_PUBLIC_SCRIPT", url })
+  if (!result?.ok || typeof result.value !== "string") throw new XApiError("读取 X 公开接口配置失败，请稍后重试")
+  return result.value as string
+}
+
+/** Chunks named by the article routes in the newer client's route table. */
+export function xWebArticleChunks(routes: string): string[] {
+  const names = new Set<string>()
+  for (const route of routes.matchAll(/["'`][^"'`]*\/compose\/articles(?:\/edit\/\$id)?\/?["'`]\)/g)) {
+    const block = routes.slice(route.index!, route.index! + 1000)
+    for (const chunk of block.matchAll(/import\(\s*["'`]\.\/([\w.~-]+\.js)["'`]\s*\)/g)) names.add(chunk[1]!)
+  }
+  return [...names]
+}
+
+const WEB_CHUNK_LIMIT = 60
+
+/**
+ * The newer client loads its article operations on demand, so follow the public
+ * imports from the article routes until both descriptors are found.
+ */
+async function discoverXWebApi(startup: string, routes: string): Promise<XApiConfig> {
+  const [startupText, routesText] = await Promise.all([readPublicScript(startup), readPublicScript(routes)])
+  const scripts = [startupText!, routesText!]
+  const seen = new Set([startup, routes])
+  const pending = (names: string[]) => [...new Set(names.map(name => new URL(name, routes).href))]
+    .filter(url => xPublicScriptUrl(url) && !seen.has(url) && !/\/startup-/.test(url))
+  let queue = pending(xWebArticleChunks(routesText!))
+  while (queue.length && seen.size < WEB_CHUNK_LIMIT) {
+    const batch = queue.slice(0, WEB_CHUNK_LIMIT - seen.size)
+    for (const url of batch) seen.add(url)
+    const texts = await Promise.all(batch.map(readPublicScript))
+    scripts.push(...texts)
+    if (Object.keys(WEB_OPERATION_NAMES).every(name => scripts.some(script => new RegExp(`\\bname\\s*:\\s*["'\`]${name}["'\`]`).test(script)))) break
+    queue = pending(texts.flatMap(text => Array.from(text.matchAll(/\bfrom\s*["'`]\.\/([\w.~-]+\.js)["'`]/g), match => match[1]!)))
+  }
+  return parseXApiConfig(scripts)
+}
+
 export async function discoverXApi(): Promise<XApiConfig> {
   const deadline = Date.now() + 15_000
   let urls: string[] = []
   while (Date.now() < deadline) {
-    urls = [...Array.from(document.scripts, script => script.src),
+    const loaded = [...Array.from(document.scripts, script => script.src),
+      ...Array.from(document.querySelectorAll<HTMLLinkElement>("link[href]"), link => link.href),
       ...performance.getEntriesByType("resource").map(entry => entry.name)].filter(xPublicScriptUrl)
-      .filter(url => /\/(?:main\.|bundle\.TwitterArticles\.)/.test(new URL(url).pathname))
+    const routes = loaded.find(url => /\/x-web\/.*\/startup-dynamic-[\w~-]+\.js$/.test(url))
+    const startup = loaded.find(url => /\/x-web\/.*\/startup-(?!dynamic-|vendor-)[\w~-]+\.js$/.test(url))
+    if (routes && startup) return discoverXWebApi(startup, routes)
+    urls = loaded.filter(url => /\/(?:main\.|bundle\.TwitterArticles\.)/.test(new URL(url).pathname))
     const mainUrl = urls.find(url => url.includes("/main."))
     if (mainUrl && !urls.some(url => url.includes("/bundle.TwitterArticles."))) {
       for (const script of Array.from(document.scripts).filter(script => !script.src)) {
@@ -69,14 +128,7 @@ export async function discoverXApi(): Promise<XApiConfig> {
   if (!urls.some(url => url.includes("/bundle.TwitterArticles."))) {
     throw new XApiError("X 文章模块尚未加载，请打开 X 的 Articles 页面后重试")
   }
-  const scripts = await Promise.all([...new Set(urls)].map(async url => {
-    // Content scripts obey the page's CORS policy. The background only fetches
-    // allowlisted public X bundles, with no cookies, then returns inert text.
-    const result = await chrome.runtime.sendMessage({ type: "GET_X_PUBLIC_SCRIPT", url })
-    if (!result?.ok || typeof result.value !== "string") throw new XApiError("读取 X 公开接口配置失败，请稍后重试")
-    return result.value as string
-  }))
-  return parseXApiConfig(scripts)
+  return parseXApiConfig(await Promise.all([...new Set(urls)].map(readPublicScript)))
 }
 
 function csrf(): string {
@@ -129,6 +181,11 @@ export class XArticleApi {
   private async graphql(operation: Operation, variables: Record<string, unknown>, stage: string): Promise<any> {
     const info = this.config.operations?.[operation]
     if (!info) throw new XApiError("X 文章接口配置不完整，请刷新 X 文章页后重试")
+    if (info.name) {
+      return this.request(`https://x.com/i/api/graphql/${encodeURIComponent(info.id)}/${info.name}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ queryId: info.id, variables })
+      }, stage)
+    }
     const features: Record<string, boolean> = {
       profile_label_improvements_pcf_label_in_post_enabled: false,
       responsive_web_profile_redirect_enabled: false,
